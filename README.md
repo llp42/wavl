@@ -1,0 +1,73 @@
+# wavl
+
+An intrusive, sorted, balanced binary search tree for Rust: a weak AVL (WAVL) tree, after Haeupler, Sen and Tarjan,
+"Rank-Balanced Trees" (ACM Transactions on Algorithms 11(4), 2015). The links live inside caller-owned nodes, so the
+tree never allocates or frees. The crate is `no_std` and needs no `alloc`.
+
+Every algorithmic decision follows the paper. [`docs/research/wavl-paper.md`](docs/research/wavl-paper.md) records
+what it says, and how other implementations compare with it; [`docs/decisions.md`](docs/decisions.md) lists each
+decision and the part of the paper behind it.
+
+Nothing is implemented yet.
+
+## Why a WAVL tree
+
+An intrusive container gives each element exactly one node, embedded in the element. A B-tree cannot work that way:
+one of its nodes holds many keys, so the tree would have to allocate its nodes, and keys move between nodes as they
+split and merge, so an element could not stay where its owner put it. B-trees are fast because keys sit packed
+together, and intrusive elements sit wherever their owners put them, so that advantage is gone anyway. Intrusive
+sorted trees are binary trees: Linux's `rbtree`, NetBSD's `rbtree(3)`, Boost.Intrusive, Fuchsia's `fbl::WAVLTree`
+and FreeBSD's `sys/tree.h`.
+
+Among the binary trees, the weak-AVL rules of Haeupler, Sen and Tarjan ("Rank-Balanced Trees", ACM Transactions on
+Algorithms 11(4), 2015) take at most two rotations per insertion or removal, where a red-black removal can take
+three, and O(1) amortized rank changes. They keep the tree shorter: an AVL tree's height, about 1.44 log₂ n, while
+there are no removals, and never more than a red-black tree's 2 log₂ n. One bit of balance per node suffices.
+
+## Minimum supported Rust version
+
+Rust 1.99. The crate is written in the 2024 edition.
+
+## Development
+
+CI runs these checks on each PR. Every test binary runs through `.github/limit.sh`, the runner `.cargo/config.toml`
+names, which allows it 512 MiB of data memory and a timeout after cargo builds it without the limit; `tests/limits.rs`
+fails when a test runs without it. Miri runs its own runner, so it runs under `limit.sh` as a whole:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked --release
+python3 -I .github/check_workflows.py
+cargo doc --no-deps --locked
+cargo build --locked --target x86_64-unknown-none
+cargo test --locked
+cargo test --locked --release
+nightly=+nightly-2026-10-04
+miri=".github/limit.sh cargo $nightly miri test --locked"
+strict=-Zmiri-strict-provenance
+cargo $nightly miri setup  # Miri's sysroot, built without the limit, which it outgrows
+cargo $nightly test --locked --doc
+MIRIFLAGS="$strict -Zmiri-symbolic-alignment-check" $miri
+MIRIFLAGS="$strict -Zmiri-tree-borrows" $miri
+MIRIFLAGS=$strict $miri --release
+MIRIFLAGS=$strict $miri --target i686-unknown-linux-gnu
+MIRIFLAGS="$strict -Zmiri-tree-borrows" $miri --target s390x-unknown-linux-gnu
+```
+
+`Cargo.toml` denies every warning, and Clippy's pedantic, nursery and cargo groups, so these checks need no flags. CI
+runs them on the toolchains pinned in `.github/actions/setup-rust` and `.github/workflows/test.yml`.
+The no_std build needs its target: `rustup target add x86_64-unknown-none`. The doctests run on nightly as well,
+because only nightly rustdoc checks the error code of a `compile_fail` block. Miri runs on a 32-bit and a big-endian
+target too.
+
+Coverage must be complete: every code region of `src/` runs in the tests, in some instantiation of its generic code.
+`.github/coverage.py` checks it on the JSON of `cargo llvm-cov report --json`, after the tests ran under
+`cargo llvm-cov show-env`.
+
+CI also packages the crate, builds the library on Rust 1.99.0, the minimum, and lints the Markdown with
+markdownlint-cli2.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

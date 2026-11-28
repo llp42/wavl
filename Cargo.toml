@@ -1,0 +1,26 @@
+[package]
+name = "wavl"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+authors = ["Leonardo Lopes Pereira <leonardolopespereira@outlook.com>"]
+license = "MIT"
+description = "no_std intrusive WAVL tree, a sorted balanced binary tree after Haeupler, Sen and Tarjan's rank-balanced trees"
+repository = "https://github.com/llp42/wavl"
+readme = "README.md"
+keywords = ["intrusive", "tree", "wavl", "avl", "no-std"]
+categories = ["data-structures", "no-std", "no-std::no-alloc", "embedded"]
+include = ["/src", "/tests", "!/tests/limits.rs", "/README.md", "/LICENSE"]
+
+[workspace]
+
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+warnings = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }

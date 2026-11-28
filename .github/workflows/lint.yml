@@ -1,0 +1,66 @@
+name: Lint
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+# A new push supersedes the runs of the one before.
+concurrency:
+  group: lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  markdown:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # Reads .markdownlint-cli2.jsonc: 120 columns at most, tables aligned.
+      - run: npx --yes markdownlint-cli2@0.24.2
+
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # The toolchain CI pins, in .github/actions/setup-rust.
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+      # The lint levels, pedantic and nursery included, are in Cargo.toml, for every crate of the workspace.
+      - run: cargo clippy --workspace --all-targets --locked
+      # Release builds compile the debug checks out, which some lints see.
+      - run: cargo clippy --workspace --all-targets --locked --release
+
+  fmt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  doc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      # A broken intra-doc link or a missing doc fails the build.
+      - run: cargo doc --no-deps --locked
+
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      # Every job time-limited, every Miri run under limit.sh, and coverage.py's filter and merge.
+      - run: python3 -I .github/check_workflows.py

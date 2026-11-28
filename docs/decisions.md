@@ -1,0 +1,66 @@
+# Design decisions
+
+Each decision cites the part of Haeupler, Sen and Tarjan, "Rank-Balanced Trees" (ACM Transactions on Algorithms
+11(4), 2015) that settles it, or says that the paper leaves it open. Section numbers in the form "notes §N" point into
+[`research/wavl-paper.md`](research/wavl-paper.md), which quotes the paper and compares six implementations. A
+deviation from the paper needs the owner's explicit agreement and an entry here.
+
+## Forced by the paper
+
+### 1. Rank rule
+
+Missing nodes have rank −1, a new node gets rank 0, every rank difference is 1 or 2, and every leaf has rank 0 (paper
+§3–§4; notes §2).
+
+### 2. Insertion
+
+The paper's bottom-up rebalancing, case for case: promote while the parent is 0,1; then Rotate if y is null or a
+2-child (demote z), else Double Rotate (promote y, demote x and z) (paper §4, Fig. 2; notes §3).
+
+### 3. Deletion
+
+The paper's bottom-up rebalancing, case for case: demote a 2,2-leaf; single demote while y is a 2-child, double
+demote while y is 2,2; then Rotate if w is a 1-child (promote y, demote z, and demote z again only if it is a leaf),
+else Double Rotate (promote v twice, demote y once, demote z twice) (paper §4, Fig. 3; notes §4). FreeBSD's default
+Rotate, which always demotes z twice when v is a 2-child, is not followed (notes §9.1).
+
+### 4. No variants
+
+No top-down, safe-node or promotion rebalancing, which lose the two-rotation worst case or the height bound of
+Theorem 4.3 (paper §5, §7; notes §7, §8.1).
+
+## Left open by the paper, decided here
+
+### 5. A node with two children is replaced by its successor
+
+The paper allows the successor or the predecessor (paper §2); every implementation read takes the successor (notes
+§4.1, §9). Since the tree cannot move items between nodes, the successor is relinked into the removed node's place
+and takes its rank, which matches the paper's item swap.
+
+### 6. Parent pointers
+
+The paper allows parent pointers, a path stack or a safe node (paper §4); removing a node by reference, without a
+search from the root, needs parent pointers (notes §5.2).
+
+### 7. Distinct keys only
+
+The paper assumes distinct keys (paper §2: "We shall assume that each item has a distinct key"). Inserting a node
+whose key is already in the tree leaves the tree unchanged and hands the node back. The paper's alternative, breaking
+ties by item identifier, is not offered. Decided 2026-11-28.
+
+### 8. The balance bit is the rank parity, in a field of its own
+
+The paper's one-bit options are a rank-difference bit and the rank parity (paper §3, p. 0:6); this is the parity, so
+a promotion or demotion flips it, and a missing node counts as parity 1. It is a separate field rather than a tagged
+pointer bit, as in Fuchsia, `wavltree` and pvachon (notes §11); padding makes a link four words. Decided 2026-11-28.
+
+### 9. The tree always counts its nodes
+
+The head holds the count, and `len()` is O(1). The paper keeps no count (notes §11). Decided 2026-11-28.
+
+### 10. A link of all zero bytes is unlinked
+
+The root's parent word holds a fixed marker that is never dereferenced, so a lone root still reads as linked, and the
+head holds no address that a link points to, so it moves freely, as in `tailq`. Fuchsia marks the root the same way,
+with the tree's address instead of a fixed marker (notes §9.2). The paper has no notion of an unlinked node. Decided
+2026-11-28.
