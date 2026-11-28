@@ -8,7 +8,52 @@ Every algorithmic decision follows the paper. [`docs/research/wavl-paper.md`](do
 what it says, and how other implementations compare with it; [`docs/decisions.md`](docs/decisions.md) lists each
 decision and the part of the paper behind it.
 
-Nothing is implemented yet.
+- The paper's bottom-up insertion and deletion, case for case: at most two rotations per update, O(1) amortized rank
+  changes, and a height of at most `min(logφ m, 2 lg n)` after m insertions into a tree of n nodes.
+- A four-word link: the parent, the two children and the rank's parity, the paper's one bit per node. A two-word
+  head: the root and the number of nodes, so `len()` is O(1).
+- Distinct keys, as the paper assumes: `insert` hands back a node whose key is already in the tree. Lookups take a
+  borrowed form of the key, as `BTreeMap`'s do.
+- `Link::is_linked()` in every build. A link of all zero bytes is unlinked, a lone root reads as linked, and a head
+  of all zero bytes is an empty tree. Nothing points into a head, so it moves freely.
+- Nodes lent as `&'nodes mut Node` are handed back the same way when they leave, so the borrow checker keeps a linked
+  node alive, in place and on one tree at a time. The `_ptr` operations work on raw pointers instead, and
+  `remove_node_ptr` unlinks a node known by pointer without a search.
+- A payload adapter, `adapter!(TimerLink = Timer { link, key deadline: u64, mut info: Info })`, lends each linked
+  node's payload as `&mut Info` through `get_mut`, `first_mut`, `last_mut` and `iter_mut`, and checks at compile
+  time that the payload lies apart from the link and the key.
+- No locks and no atomics. A tree is `Send` when its nodes are, and `Sync` when they are both; a walk goes where the
+  references it yields may.
+- Debug builds check that an inserted link is on no tree, and that a node removed by pointer is on this tree.
+
+```rust
+use wavl::{Link, WavlTree};
+
+struct Timer {
+    deadline: u64,
+    link: Link,
+}
+
+wavl::adapter!(TimerLink = Timer { link, key deadline: u64 });
+
+let mut timers = [30, 10, 20].map(|deadline| Timer { deadline, link: Link::new() });
+let mut tree = WavlTree::<TimerLink>::new();
+for timer in &mut timers {
+    assert!(tree.insert(timer).is_ok());
+}
+let soonest = tree.pop_first().map(|timer| timer.deadline);
+assert_eq!(soonest, Some(10));
+assert_eq!(tree.len(), 2);
+```
+
+## Tests against the paper
+
+`src/tests.rs` holds a second implementation of the paper, written from its text with whole ranks rather than
+parities. Random sequences of insertions and removals run on both; after each operation the tree must have the
+model's shape, keys and ranks, must have taken the same rebalancing steps, and must keep the paper's bounds: at most
+two rotations per update, Theorems 4.1 and 4.2 on demote and promote steps, and Theorems 3.1 and 4.3 on height.
+Insertions alone must build an AVL tree, and every case of the paper's Figures 2 and 3 must run, among them a Rotate
+that leaves its z a 2,2 node, where FreeBSD's default would demote it twice.
 
 ## Why a WAVL tree
 
@@ -64,6 +109,11 @@ target too.
 Coverage must be complete: every code region of `src/` runs in the tests, in some instantiation of its generic code.
 `.github/coverage.py` checks it on the JSON of `cargo llvm-cov report --json`, after the tests ran under
 `cargo llvm-cov show-env`.
+
+`src/tests.rs` checks the tree against the paper, as above; `tests/tree.rs` checks the public interface,
+`tests/threads.rs` what is `Send` and `Sync` and what is not, `tests/misuse.rs` the misuse that debug builds catch,
+and `tests/checks.rs` the adapter's compile-time checks, run at run time so that coverage reaches them. The
+`compile_fail` doctests in `src/adapter.rs` hold what must not compile.
 
 CI also packages the crate, builds the library on Rust 1.99.0, the minimum, and lints the Markdown with
 markdownlint-cli2.

@@ -5,10 +5,728 @@
 //! links live inside caller-owned nodes, so the tree never allocates or
 //! frees.  The crate is `no_std` and needs no `alloc`.
 //!
-//! The balance follows the weak-AVL rules of Haeupler, Sen and Tarjan,
-//! "Rank-Balanced Trees" (ACM Transactions on Algorithms 11(4), 2015),
-//! with the paper's bottom-up rebalancing.
+//! ```
+//! use wavl::{Link, WavlTree};
 //!
-//! Nothing is implemented yet.
+//! struct Timer {
+//!     deadline: u64,
+//!     link: Link,
+//! }
+//!
+//! wavl::adapter!(TimerLink = Timer { link, key deadline: u64 });
+//! type Timers<'nodes> = WavlTree<'nodes, TimerLink>;
+//!
+//! let mut timers = [30, 10, 20].map(|deadline| Timer { deadline, link: Link::new() });
+//! let mut late = Timer { deadline: 10, link: Link::new() };
+//! let mut tree = Timers::new();
+//! for timer in &mut timers {
+//!     assert!(tree.insert(timer).is_ok());
+//! }
+//! // Keys are distinct: a node whose key is already there comes back.
+//! assert!(tree.insert(&mut late).is_err());
+//!
+//! let deadlines: Vec<u64> = tree.iter().map(|timer| timer.deadline).collect();
+//! assert_eq!(deadlines, [10, 20, 30]);
+//! assert_eq!(tree.get(&20).map(|timer| timer.deadline), Some(20));
+//!
+//! let first = tree.pop_first();
+//! assert!(first.is_some_and(|timer| timer.deadline == 10 && !timer.link.is_linked()));
+//! assert_eq!(tree.len(), 2);
+//! ```
+//!
+//! [`adapter!`] declares the [`Adapter`] that links a node type through
+//! one of its fields and orders it by another, its key, and a tree type
+//! names it; one node joins several trees at once through several links.
+//!
+//! The balance follows the weak AVL rule of Haeupler, Sen and Tarjan,
+//! "Rank-Balanced Trees" (ACM Transactions on Algorithms 11(4), 2015),
+//! with the paper's bottom-up rebalancing, case for case: every rank
+//! difference is 1 or 2 and every leaf has rank 0.  An insertion or a
+//! removal rebalances with at most two rotations and O(1) amortized rank
+//! changes, and after m insertions into an empty tree that now holds n
+//! nodes, the height is at most `min(logφ m, 2 lg n)`: an AVL tree's
+//! height while there have been no removals, and never more than a
+//! red-black tree's.  `docs/decisions.md` in the repository lists each
+//! design decision and the part of the paper behind it.
+//!
+//! A [`Link`] holds the node's parent, its two children and the parity
+//! of its rank, the paper's one bit per node.  The head holds the root and
+//! the number of nodes, so [`len`](WavlTree::len) is O(1).  Nothing
+//! points into the head: the root's parent is a marker that is never
+//! dereferenced, so a head moves freely, full or empty.  A link of all
+//! zero bytes is on no tree, and a head of all zero bytes is an empty
+//! tree, so nodes and heads in zeroed memory need no initialisation.
+//!
+//! Keys are distinct, as the paper assumes:
+//! [`insert`](WavlTree::insert) hands back a node whose key is already in
+//! the tree and leaves the tree as it was.  The key's [`Ord`] must be a
+//! total order, and lookups by a borrowed form of the key need the two
+//! orders to agree, as for [`BTreeMap`]; an order that does not, or a key
+//! that changes while its node is linked, makes the tree's answers
+//! unspecified, though never unsound.  A comparison that panics leaves the
+//! tree as it was.
+//!
+//! Nodes are caller-owned and embed a [`Link`].  A tree
+//! `WavlTree<'nodes, A>`, with `A` the [`Adapter`] that finds the link and
+//! the key, takes each node as `&'nodes mut A::Node` and hands it back the
+//! same way when it leaves, so the borrow checker keeps a linked node
+//! alive, in place, reached only through the tree, and on one tree at a
+//! time.  The `_ptr` operations take and return raw pointers instead, for
+//! nodes whose lifetime no `'nodes` describes; the pointers they return
+//! are the ones the nodes were inserted with.  The ones that take a
+//! pointer are `unsafe` and their callers keep the tree's promises by
+//! hand.
+//!
+//! Nothing locks, and nothing is atomic.  A tree is [`Send`] when its
+//! nodes are, and [`Sync`] when they are both, since a `&WavlTree` only
+//! reads; a change takes a `&mut WavlTree`, so threads that change one
+//! tree take turns by a means of their own.  An [`Iter`] goes where a
+//! `&A::Node` may, and an [`IterMut`] where a `&mut A::Payload` may, while
+//! an [`IterPtr`], like the pointers it yields, is neither `Send` nor
+//! `Sync`.
+//!
+//! A node is on a tree from the insertion that links it until it leaves:
+//! by removal, by [`clear`](WavlTree::clear), or by the tree being
+//! dropped.  Leaving marks the link as on no tree, which
+//! [`Link::is_linked`] reads; a tree that is forgotten, or overwritten
+//! without being dropped, leaves its nodes marked as linked.  Debug builds
+//! check that an inserted link is on no tree, and that a node removed by
+//! pointer is on this tree.
+//!
+//! [`BTreeMap`]: https://doc.rust-lang.org/std/collections/struct.BTreeMap.html
 
 #![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+#[doc(hidden)]
+pub mod __private;
+mod adapter;
+mod iter;
+mod raw;
+#[cfg(test)]
+mod tests;
+
+pub use adapter::{Adapter, Payload};
+use adapter::{key_of, link_of, node_of, payload_of};
+pub use iter::{Iter, IterMut, IterPtr};
+use raw::{LEFT, RIGHT};
+
+use core::borrow::Borrow;
+use core::cell::Cell;
+use core::cmp::Ordering;
+use core::fmt;
+use core::marker::PhantomData;
+use core::mem::size_of;
+use core::ptr::NonNull;
+
+/// The field a node embeds to join one [`WavlTree`].
+///
+/// The links of the node's parent and of its two children, and the
+/// parity of the node's rank: the paper's one bit per node (§3), in a
+/// field of its own, so four words with padding where a pointer is
+/// aligned to its size.  A link of all zero bytes, the one
+/// [`new`](Self::new) returns, is on no tree.
+#[repr(C)]
+#[derive(Debug)]
+pub struct Link {
+    /// The parent's link, or a marker for the root; `None` while on no
+    /// tree.
+    parent: Cell<Option<NonNull<Self>>>,
+    /// The left and the right child's links.
+    children: [Cell<Option<NonNull<Self>>>; 2],
+    /// Whether the node's rank is odd.
+    odd: Cell<bool>,
+}
+
+impl Link {
+    /// Returns a link for a node that is on no tree.
+    #[must_use]
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            parent: Cell::new(None),
+            children: [Cell::new(None), Cell::new(None)],
+            odd: Cell::new(false),
+        }
+    }
+
+    /// Returns whether the link is on a tree.  The root of a tree is
+    /// linked too, though it has no parent.
+    ///
+    /// A link left on a tree that was forgotten, or overwritten without
+    /// being dropped, still reads as linked.
+    #[must_use]
+    #[inline]
+    pub const fn is_linked(&self) -> bool {
+        self.parent.get().is_some()
+    }
+}
+
+impl Default for Link {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// SAFETY: a link's words are private to this crate.  The tree holding its
+// node writes them only under `&mut WavlTree`, which excludes every
+// reference the tree handed out; reads through other references, as
+// `is_linked` and `Debug` make, are ordered with those writes by that
+// borrow, or, for a node inserted by pointer, by the insertion contract.
+unsafe impl Send for Link {}
+// SAFETY: as for `Send`: shared access only reads the words, and every
+// write is ordered with it.
+unsafe impl Sync for Link {}
+
+const _: () = assert!(
+    size_of::<Link>() <= 4 * size_of::<usize>(),
+    "a link is at most four words",
+);
+
+/// The head of a WAVL tree of `A::Node`s borrowed for `'nodes`, ordered by
+/// their `A::Key`.
+///
+/// Nothing points into a head, so it moves freely, full or empty.  A head
+/// of all zero bytes is an empty tree.  It is `repr(C)`: the root's link,
+/// then the number of nodes, two words.
+///
+/// Dropping a head marks the links of the nodes still on it as on no
+/// tree, so those nodes must be live then; assigning over a head drops the
+/// old one too.  A head whose nodes may be gone or overwritten wholesale
+/// when it goes belongs in a [`ManuallyDrop`](core::mem::ManuallyDrop),
+/// which leaves them marked as linked.
+#[repr(C)]
+pub struct WavlTree<'nodes, A: Adapter> {
+    /// The root's link, `None` when empty.
+    root: Option<NonNull<Link>>,
+    /// The number of nodes.
+    len: usize,
+    nodes: PhantomData<(A, &'nodes mut A::Node)>,
+}
+
+impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
+    /// Returns an empty tree.
+    #[must_use]
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            root: None,
+            len: 0,
+            nodes: PhantomData,
+        }
+    }
+
+    /// Returns whether the tree holds no nodes.
+    #[must_use]
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.root.is_none()
+    }
+
+    /// Returns how many nodes the tree holds, in O(1).
+    #[must_use]
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Empties the tree in O(n), marking every node's link as on no tree.
+    /// The nodes inserted as `&'nodes mut` stay borrowed until `'nodes`
+    /// ends.
+    #[inline]
+    pub fn clear(&mut self) {
+        let root = self.root.take();
+        self.len = 0;
+        // SAFETY: the nodes of this tree are live.
+        unsafe { raw::release_all(root) };
+    }
+
+    /// Returns the node with the least key, or `None` when empty, in
+    /// O(log n).
+    #[must_use]
+    #[inline]
+    pub fn first(&self) -> Option<&A::Node> {
+        // SAFETY: a node stays live while it is on the tree.
+        self.first_ptr().map(|node| unsafe { node.as_ref() })
+    }
+
+    /// Returns the node with the greatest key, or `None` when empty, in
+    /// O(log n).
+    #[must_use]
+    #[inline]
+    pub fn last(&self) -> Option<&A::Node> {
+        // SAFETY: a node stays live while it is on the tree.
+        self.last_ptr().map(|node| unsafe { node.as_ref() })
+    }
+
+    /// Returns the pointer the node with the least key was inserted with,
+    /// or `None` when empty, in O(log n).
+    ///
+    /// It names the node only while the node is on the tree.  It may write
+    /// the node wherever its insertion allowed it, except the link, and
+    /// only while no reference the tree handed out to the node is alive.
+    #[must_use]
+    #[inline]
+    pub fn first_ptr(&self) -> Option<NonNull<A::Node>> {
+        self.end(LEFT)
+    }
+
+    /// Returns the pointer the node with the greatest key was inserted
+    /// with, or `None` when empty, in O(log n), as
+    /// [`first_ptr`](Self::first_ptr) does.
+    #[must_use]
+    #[inline]
+    pub fn last_ptr(&self) -> Option<NonNull<A::Node>> {
+        self.end(RIGHT)
+    }
+
+    /// Returns the node at the end of the tree toward `side`.
+    #[inline]
+    fn end(&self, side: raw::Side) -> Option<NonNull<A::Node>> {
+        // SAFETY: the nodes of this tree are live.
+        self.root
+            .map(|root| unsafe { node_of::<A>(raw::extreme(root, side)) })
+    }
+
+    /// Unlinks the node with the least key and returns it, or `None` when
+    /// empty, in O(log n).
+    ///
+    /// A node inserted by pointer leaves as a `&'nodes mut`, which must then
+    /// be the only way to the node for as long as it is used;
+    /// [`pop_first_ptr`](Self::pop_first_ptr) hands back the pointer
+    /// instead.
+    #[must_use]
+    #[inline]
+    pub fn pop_first(&mut self) -> Option<&'nodes mut A::Node> {
+        // SAFETY: the node has left the tree, which held it as
+        // `&'nodes mut` or under the contract of a `_ptr` insertion.
+        self.pop_first_ptr()
+            .map(|mut node| unsafe { node.as_mut() })
+    }
+
+    /// Unlinks the node with the greatest key and returns it, or `None`
+    /// when empty, in O(log n), as [`pop_first`](Self::pop_first) does.
+    #[must_use]
+    #[inline]
+    pub fn pop_last(&mut self) -> Option<&'nodes mut A::Node> {
+        // SAFETY: as for `pop_first`.
+        self.pop_last_ptr().map(|mut node| unsafe { node.as_mut() })
+    }
+
+    /// Unlinks the node with the least key and returns the pointer it was
+    /// inserted with, or `None` when empty, in O(log n).
+    #[must_use]
+    #[inline]
+    pub fn pop_first_ptr(&mut self) -> Option<NonNull<A::Node>> {
+        let node = self.first_ptr()?;
+        // SAFETY: the node is on this tree.
+        unsafe { self.unlink(link_of::<A>(node)) };
+        Some(node)
+    }
+
+    /// Unlinks the node with the greatest key and returns the pointer it
+    /// was inserted with, or `None` when empty, in O(log n).
+    #[must_use]
+    #[inline]
+    pub fn pop_last_ptr(&mut self) -> Option<NonNull<A::Node>> {
+        let node = self.last_ptr()?;
+        // SAFETY: the node is on this tree.
+        unsafe { self.unlink(link_of::<A>(node)) };
+        Some(node)
+    }
+
+    /// Unlinks the node at `node` in O(log n), with O(1) amortized
+    /// rebalancing.  The node is not handed back: the caller already holds
+    /// a pointer to it.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, when the node's link is on no tree or on another
+    /// tree, which costs O(log n) to tell.
+    ///
+    /// # Safety
+    ///
+    /// `node` must be on this tree, and derived from the pointer it was
+    /// inserted with, as the pointers the tree returns are, with access to
+    /// read and write the node's link, which this does through `node`: a
+    /// pointer taken from a `&mut A::Payload` the tree lent reaches only
+    /// the payload and will not do, while one taken from a `&A::Node` will,
+    /// since a link's words are cells.
+    #[inline]
+    pub unsafe fn remove_node_ptr(&mut self, node: NonNull<A::Node>) {
+        // SAFETY: the caller puts the node on this tree.
+        unsafe {
+            let link = link_of::<A>(node);
+            #[cfg(debug_assertions)]
+            assert!(
+                self.root.is_some() && raw::root_of(link) == self.root,
+                "wavl tree: the node is not on this tree",
+            );
+            self.unlink(link);
+        }
+    }
+
+    /// Unlinks the node whose link is `link`.
+    ///
+    /// # Safety
+    ///
+    /// `link` must be the link of a node on this tree.
+    #[inline]
+    unsafe fn unlink(&mut self, link: NonNull<Link>) {
+        // SAFETY: the caller's.
+        unsafe { raw::remove(&mut self.root, link) };
+        self.len = self.len.wrapping_sub(1);
+    }
+
+    /// Returns an iterator over the nodes in the order of their keys;
+    /// reversed, from the greatest key down.  To write a node found by a
+    /// walk, walk [`iter_ptr`](Self::iter_ptr) instead: a pointer made
+    /// from a `&A::Node` may not write the node.
+    #[must_use]
+    #[inline]
+    pub fn iter(&self) -> Iter<'_, A> {
+        Iter::new(self.iter_ptr())
+    }
+
+    /// Returns an iterator over the pointers the nodes were inserted with,
+    /// in the order of their keys; reversed, from the greatest key down,
+    /// each as [`first_ptr`](Self::first_ptr) returns it.
+    #[must_use]
+    #[inline]
+    pub fn iter_ptr(&self) -> IterPtr<'_, A> {
+        // SAFETY: the nodes of this tree are live.
+        let ends = self.root.map(|root| unsafe {
+            (raw::extreme(root, LEFT), raw::extreme(root, RIGHT))
+        });
+        IterPtr::new(ends, self.len)
+    }
+}
+
+impl<'nodes, A: Adapter> WavlTree<'nodes, A>
+where
+    A::Key: Ord,
+{
+    /// Inserts `node` in O(log n), with O(1) amortized rebalancing.
+    ///
+    /// # Errors
+    ///
+    /// Hands `node` back, and leaves the tree as it was, when a node with
+    /// an equal key is already on the tree.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, when the node's link is marked as on a tree.  When
+    /// a comparison of keys panics, the tree is as it was.
+    #[inline]
+    pub fn insert(
+        &mut self,
+        node: &'nodes mut A::Node,
+    ) -> Result<(), &'nodes mut A::Node> {
+        // SAFETY: the `'nodes` borrow keeps the node live, unmoved and
+        // reached only through the tree, a `&mut` allows writes to all of
+        // it, and it is on no other tree.  A node handed back is one the
+        // tree did not take.
+        unsafe { self.insert_ptr(NonNull::from(node)) }
+            .map_err(|mut node| unsafe { node.as_mut() })
+    }
+
+    /// Inserts the node at `node` in O(log n), with O(1) amortized
+    /// rebalancing.
+    ///
+    /// # Errors
+    ///
+    /// Hands `node` back, and leaves the tree as it was, when a node with
+    /// an equal key is already on the tree.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, when the node's link is marked as on a tree.  When
+    /// a comparison of keys panics, the tree is as it was.
+    ///
+    /// # Safety
+    ///
+    /// `node` must point at a live, aligned node whose link is on no tree,
+    /// and it must be valid for reads and writes of the whole node.  Until
+    /// the node leaves the tree, or, if the tree is never dropped, as in a
+    /// [`ManuallyDrop`](core::mem::ManuallyDrop), until the tree's last
+    /// use, and in either case until the last use of every reference the
+    /// tree handed out to the node:
+    ///
+    /// - it must stay live and unmoved, and `node` must stay valid for it:
+    ///   the node may be reached only through `node` and pointers derived
+    ///   from it, such as those the tree returns or ones taken from the
+    ///   references it hands out, never through what `node` was made from,
+    ///   and a node on several trees is inserted into each with the same
+    ///   pointer;
+    /// - nothing but the tree may write its link, and no read of the link
+    ///   through another reference, as [`Link::is_linked`] makes, may race
+    ///   with the tree's writes;
+    /// - no write of its key may race with the tree's operations, which
+    ///   read it, and a key that changes leaves the tree's answers
+    ///   unspecified;
+    /// - no access to the node may conflict with the references the tree
+    ///   hands out to it: `&A::Node`, and `&mut A::Payload` from a
+    ///   [`Payload`] adapter;
+    /// - unless `A::Node` is [`Sync`], the trees that share the node must
+    ///   not be used on two threads at once, nor the references and the
+    ///   iterators they hand out, though each tree is [`Send`] when
+    ///   `A::Node` is; and no other access to the node may race with this
+    ///   tree's, or with one through a reference it handed out.
+    ///
+    /// If the tree is dropped while it holds the node, the node must still
+    /// be live then.  A node that leaves as `&'nodes mut A::Node` becomes
+    /// that reference, so then `node` must have been made from a `&mut` or
+    /// `*mut` to the whole node, the node must stay live for all of
+    /// `'nodes`, as the reference's lifetime says, and nothing else may
+    /// access the node for as long as the reference is used.
+    #[inline]
+    pub unsafe fn insert_ptr(
+        &mut self,
+        node: NonNull<A::Node>,
+    ) -> Result<(), NonNull<A::Node>> {
+        // SAFETY: the caller keeps the insertion contract.
+        let link = unsafe { link_of::<A>(node) };
+        #[cfg(debug_assertions)]
+        assert!(
+            // SAFETY: as above.
+            !unsafe { link.as_ref() }.is_linked(),
+            "wavl tree: the link is already on a tree",
+        );
+        // SAFETY: as above; the comparisons read keys only, and change
+        // nothing.
+        let key = unsafe { key_of::<A>(node).as_ref() };
+        // "To insert an item into a binary search tree, we search for its
+        // key ... When the search reaches a missing node, we replace it by
+        // a new node containing the item" (§2).
+        let mut place = None;
+        let mut side = LEFT;
+        let mut at = self.root;
+        while let Some(x) = at {
+            // SAFETY: the nodes of this tree are live.
+            let other = unsafe { key_of::<A>(node_of::<A>(x)).as_ref() };
+            side = match key.cmp(other) {
+                Ordering::Less => LEFT,
+                Ordering::Greater => RIGHT,
+                Ordering::Equal => return Err(node),
+            };
+            place = Some(x);
+            // SAFETY: as above.
+            at = unsafe { raw::child(x, side) };
+        }
+        // SAFETY: `place` is the last node the search reached, whose child
+        // on `side` is missing, and the node's link is on no tree.
+        unsafe { raw::insert(&mut self.root, place, side, link) };
+        self.len = self.len.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Returns the node whose key equals `key`, or `None`, in O(log n).
+    #[must_use]
+    #[inline]
+    pub fn get<Q>(&self, key: &Q) -> Option<&A::Node>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: a node stays live while it is on the tree.
+        self.get_ptr(key).map(|node| unsafe { node.as_ref() })
+    }
+
+    /// Returns the pointer the node whose key equals `key` was inserted
+    /// with, or `None`, in O(log n), as [`first_ptr`](Self::first_ptr)
+    /// does.
+    #[must_use]
+    #[inline]
+    pub fn get_ptr<Q>(&self, key: &Q) -> Option<NonNull<A::Node>>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: the nodes of this tree are live.
+        self.find(key).map(|link| unsafe { node_of::<A>(link) })
+    }
+
+    /// Returns whether a node's key equals `key`, in O(log n).
+    #[must_use]
+    #[inline]
+    pub fn contains_key<Q>(&self, key: &Q) -> bool
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        self.find(key).is_some()
+    }
+
+    /// Unlinks the node whose key equals `key` and returns it, or `None`,
+    /// in O(log n), as [`pop_first`](Self::pop_first) does.
+    ///
+    /// # Panics
+    ///
+    /// When a comparison of keys panics, the tree is as it was.
+    #[must_use]
+    #[inline]
+    pub fn remove<Q>(&mut self, key: &Q) -> Option<&'nodes mut A::Node>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: as for `pop_first`.
+        self.remove_ptr(key)
+            .map(|mut node| unsafe { node.as_mut() })
+    }
+
+    /// Unlinks the node whose key equals `key` and returns the pointer it
+    /// was inserted with, or `None`, in O(log n).
+    ///
+    /// # Panics
+    ///
+    /// When a comparison of keys panics, the tree is as it was.
+    #[must_use]
+    #[inline]
+    pub fn remove_ptr<Q>(&mut self, key: &Q) -> Option<NonNull<A::Node>>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let link = self.find(key)?;
+        // SAFETY: the node is on this tree.
+        unsafe {
+            self.unlink(link);
+            Some(node_of::<A>(link))
+        }
+    }
+
+    /// Returns the link of the node whose key equals `key`: "we compare the
+    /// search key with the key in the root.  If they are equal, we have
+    /// found the desired item.  If the search key is less, respectively
+    /// greater than that of the item in the root, we search recursively in
+    /// the left, respectively right subtree of the root" (§2).
+    #[inline]
+    fn find<Q>(&self, key: &Q) -> Option<NonNull<Link>>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let mut at = self.root;
+        while let Some(x) = at {
+            // SAFETY: the nodes of this tree are live.
+            let other = unsafe { key_of::<A>(node_of::<A>(x)).as_ref() };
+            let side = match key.cmp(other.borrow()) {
+                Ordering::Less => LEFT,
+                Ordering::Greater => RIGHT,
+                Ordering::Equal => return Some(x),
+            };
+            // SAFETY: as above.
+            at = unsafe { raw::child(x, side) };
+        }
+        None
+    }
+}
+
+impl<A: Payload> WavlTree<'_, A> {
+    /// Returns the payload of the node with the least key, or `None` when
+    /// empty, in O(log n).
+    #[must_use]
+    #[inline]
+    pub fn first_mut(&mut self) -> Option<&mut A::Payload> {
+        // SAFETY: the node is live, and the payload lies apart from its
+        // link and key; the `&mut self` borrow lends it alone.
+        self.first_ptr()
+            .map(|node| unsafe { payload_of::<A>(node).as_mut() })
+    }
+
+    /// Returns the payload of the node with the greatest key, or `None`
+    /// when empty, in O(log n).
+    #[must_use]
+    #[inline]
+    pub fn last_mut(&mut self) -> Option<&mut A::Payload> {
+        // SAFETY: as for `first_mut`.
+        self.last_ptr()
+            .map(|node| unsafe { payload_of::<A>(node).as_mut() })
+    }
+
+    /// Returns an iterator over the nodes' payloads, in the order of their
+    /// keys; reversed, from the greatest key down.
+    #[must_use]
+    #[inline]
+    pub fn iter_mut(&mut self) -> IterMut<'_, A> {
+        IterMut::new(self.iter_ptr())
+    }
+}
+
+impl<A: Payload> WavlTree<'_, A>
+where
+    A::Key: Ord,
+{
+    /// Returns the payload of the node whose key equals `key`, or `None`,
+    /// in O(log n).
+    #[must_use]
+    #[inline]
+    pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut A::Payload>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: as for `first_mut`.
+        self.get_ptr(key)
+            .map(|node| unsafe { payload_of::<A>(node).as_mut() })
+    }
+}
+
+impl<A: Adapter> Default for WavlTree<'_, A> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<A: Adapter> Drop for WavlTree<'_, A> {
+    /// Marks the links of the nodes still on the tree as on no tree.
+    #[inline]
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+impl<'tree, A: Adapter> IntoIterator for &'tree WavlTree<'_, A> {
+    type Item = &'tree A::Node;
+    type IntoIter = Iter<'tree, A>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'tree, A: Payload> IntoIterator for &'tree mut WavlTree<'_, A> {
+    type Item = &'tree mut A::Payload;
+    type IntoIter = IterMut<'tree, A>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl<A: Adapter> fmt::Debug for WavlTree<'_, A> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WavlTree")
+            .field("root", &self.root)
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
+// SAFETY: the tree stands for the `&'nodes mut Node` of each of its nodes,
+// which moves threads when `Node: Send`: nothing else reaches the node, or,
+// for a node inserted by pointer, the insertion contract keeps what does
+// from racing with the tree.  No reference the tree handed out outlives
+// its move.
+unsafe impl<A: Adapter> Send for WavlTree<'_, A> where A::Node: Send {}
+// SAFETY: `&WavlTree` only reads the head, the links and the keys, and
+// yields `&Node`, which `Node: Sync` lets several threads hold at once.
+unsafe impl<A: Adapter> Sync for WavlTree<'_, A> where A::Node: Send + Sync {}
