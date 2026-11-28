@@ -77,6 +77,14 @@
 //! pointer are `unsafe` and their callers keep the tree's promises by
 //! hand.
 //!
+//! Nothing locks, and nothing is atomic.  A tree is [`Send`] when its
+//! nodes are, and [`Sync`] when they are both, since a `&WavlTree` only
+//! reads; a change takes a `&mut WavlTree`, so threads that change one
+//! tree take turns by a means of their own.  An [`Iter`] goes where a
+//! `&A::Node` may, and an [`IterMut`] where a `&mut A::Payload` may, while
+//! an [`IterPtr`], like the pointers it yields, is neither `Send` nor
+//! `Sync`.
+//!
 //! A node is on a tree from the insertion that links it until it leaves:
 //! by removal, by [`clear`](WavlTree::clear), or by the tree being
 //! dropped.  Leaving marks the link as on no tree, which
@@ -461,7 +469,12 @@ where
     ///   unspecified;
     /// - no access to the node may conflict with the references the tree
     ///   hands out to it: `&A::Node`, and `&mut A::Payload` from a
-    ///   [`Payload`] adapter.
+    ///   [`Payload`] adapter;
+    /// - unless `A::Node` is [`Sync`], the trees that share the node must
+    ///   not be used on two threads at once, nor the references and the
+    ///   iterators they hand out, though each tree is [`Send`] when
+    ///   `A::Node` is; and no other access to the node may race with this
+    ///   tree's, or with one through a reference it handed out.
     ///
     /// If the tree is dropped while it holds the node, the node must still
     /// be live then.  A node that leaves as `&'nodes mut A::Node` becomes
@@ -708,9 +721,12 @@ impl<A: Adapter> fmt::Debug for WavlTree<'_, A> {
     }
 }
 
-// SAFETY: the tree holds only pointers to nodes it hands out as `&Node`
-// or `&'nodes mut Node`; `Node: Send + Sync` lets that access move threads.
-unsafe impl<A: Adapter> Send for WavlTree<'_, A> where A::Node: Send + Sync {}
+// SAFETY: the tree stands for the `&'nodes mut Node` of each of its nodes,
+// which moves threads when `Node: Send`: nothing else reaches the node, or,
+// for a node inserted by pointer, the insertion contract keeps what does
+// from racing with the tree.  No reference the tree handed out outlives
+// its move.
+unsafe impl<A: Adapter> Send for WavlTree<'_, A> where A::Node: Send {}
 // SAFETY: `&WavlTree` only reads the head, the links and the keys, and
 // yields `&Node`, which `Node: Sync` lets several threads hold at once.
 unsafe impl<A: Adapter> Sync for WavlTree<'_, A> where A::Node: Send + Sync {}

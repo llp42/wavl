@@ -160,6 +160,18 @@ impl<A: Adapter> fmt::Debug for Iter<'_, A> {
     }
 }
 
+// SAFETY: an `Iter` stands for the `&Node` of each node it has yet to
+// yield, which moves threads when `Node: Sync`.  The walk only reads
+// links, which nothing writes while the tree is borrowed.
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "an `IterPtr` is not `Send` because it yields raw pointers, \
+              and this yields references"
+)]
+unsafe impl<A: Adapter> Send for Iter<'_, A> where A::Node: Sync {}
+// SAFETY: as for `Send`: a `&Iter` gives no more than a clone of it.
+unsafe impl<A: Adapter> Sync for Iter<'_, A> where A::Node: Sync {}
+
 /// An iterator over the payloads of the nodes of a
 /// [`WavlTree`](crate::WavlTree), in the order of their keys, from
 /// [`iter_mut`](crate::WavlTree::iter_mut).
@@ -217,3 +229,18 @@ impl<A: Payload> fmt::Debug for IterMut<'_, A> {
         f.debug_tuple("IterMut").field(&self.raw).finish()
     }
 }
+
+// SAFETY: an `IterMut` stands for the `&mut Payload` of each node it has
+// yet to yield, which moves threads when `Payload: Send`, and reaches
+// nothing else of the nodes but their links.  The walk only reads those,
+// nothing writes them while the tree is borrowed, and they lie apart from
+// the payloads already lent.
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "an `IterPtr` is not `Send` because it yields raw pointers, \
+              and this yields references"
+)]
+unsafe impl<A: Payload> Send for IterMut<'_, A> where A::Payload: Send {}
+// SAFETY: a `&IterMut` reaches no payload; the bound is the one that
+// `&mut Payload` has.
+unsafe impl<A: Payload> Sync for IterMut<'_, A> where A::Payload: Sync {}

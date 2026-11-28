@@ -64,3 +64,12 @@ The root's parent word holds a fixed marker that is never dereferenced, so a lon
 head holds no address that a link points to, so it moves freely, as in `tailq`. Fuchsia marks the root the same way,
 with the tree's address instead of a fixed marker (notes §9.2). The paper has no notion of an unlinked node. Decided
 2026-11-28.
+
+### 11. No locks: `Send` and `Sync` follow the nodes
+
+Nothing locks and nothing is atomic: `Send` and `Sync` are marker implementations, from `core`. A tree is `Send` when
+its nodes are, and `Sync` when they are both, since a shared tree is only read. An `Iter` is `Send` and `Sync` when
+the nodes are `Sync`; an `IterMut` is each when the payloads are; an `IterPtr` yields raw pointers and is neither. A
+node that is not `Sync` can be on several trees, inserted by pointer, and those trees can each move; the insertion
+contract forbids using them on two threads at once. The paper takes up concurrency only for its safe-node and
+top-down rebalancing, which decision 4 leaves out (paper §4, §5; notes §8.1). Decided 2026-11-28.

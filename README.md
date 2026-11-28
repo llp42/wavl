@@ -22,6 +22,8 @@ decision and the part of the paper behind it.
 - A payload adapter, `adapter!(TimerLink = Timer { link, key deadline: u64, mut info: Info })`, lends each linked
   node's payload as `&mut Info` through `get_mut`, `first_mut`, `last_mut` and `iter_mut`, and checks at compile
   time that the payload lies apart from the link and the key.
+- No locks and no atomics. A tree is `Send` when its nodes are, and `Sync` when they are both; a walk goes where the
+  references it yields may.
 - Debug builds check that an inserted link is on no tree, and that a node removed by pointer is on this tree.
 
 ```rust
@@ -109,8 +111,9 @@ Coverage must be complete: every code region of `src/` runs in the tests, in som
 `cargo llvm-cov show-env`.
 
 `src/tests.rs` checks the tree against the paper, as above; `tests/tree.rs` checks the public interface,
-`tests/misuse.rs` the misuse that debug builds catch, and `tests/checks.rs` the adapter's compile-time checks, run at
-run time so that coverage reaches them. The `compile_fail` doctests in `src/adapter.rs` hold what must not compile.
+`tests/threads.rs` what is `Send` and `Sync` and what is not, `tests/misuse.rs` the misuse that debug builds catch,
+and `tests/checks.rs` the adapter's compile-time checks, run at run time so that coverage reaches them. The
+`compile_fail` doctests in `src/adapter.rs` hold what must not compile.
 
 CI also packages the crate, builds the library on Rust 1.99.0, the minimum, and lints the Markdown with
 markdownlint-cli2.
