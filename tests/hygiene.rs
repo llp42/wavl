@@ -61,3 +61,33 @@ fn adapters_ignore_a_crate_named_core() {
     assert_eq!(seen, [(1, 1), (2, 1)]);
     assert_eq!(tree.pop_last().map(|node| node.key), Some(2));
 }
+
+/// A bound outside the prefix `__wavl` that `adapter!` reserves: its `W` is
+/// a capital.
+trait __WavlHeaders {}
+
+impl __WavlHeaders for u8 {}
+
+/// A node of any type that keeps the bound.
+struct Bounded<T> {
+    key: u32,
+    link: Link,
+    extra: T,
+}
+
+wavl::adapter!(
+    BoundedLink<T> = Bounded<T> { link, key key: u32 } where T: __WavlHeaders
+);
+
+#[test]
+fn adapters_take_names_outside_the_reserved_prefix() {
+    let mut node = Bounded {
+        key: 1,
+        link: Link::new(),
+        extra: 2_u8,
+    };
+    let mut tree = WavlTree::<'_, BoundedLink<u8>>::new();
+    assert!(tree.insert(&mut node).is_ok());
+    let seen = tree.first().map(|node| (node.key, node.extra));
+    assert_eq!(seen, Some((1, 2)));
+}

@@ -56,7 +56,36 @@ pub unsafe trait Adapter: Sealed {
 /// # Safety
 ///
 /// Only [`adapter!`](crate::adapter!) implements it.  `PAYLOAD_OFFSET` is
-/// the offset of an aligned `Payload` field in every `Node`.
+/// the offset of an aligned `Payload` field in every `Node`.  The rules of
+/// [`__adapter!`](crate::__adapter) check what they paste into an impl
+/// header, even called directly: a brace group among an adapter's bounds
+/// must not forge the offset.
+///
+/// ```compile_fail
+/// use wavl::{Link, Payload, WavlTree};
+///
+/// struct Node {
+///     link: Link,
+///     key: u64,
+/// }
+///
+/// wavl::adapter!(NodeLink = Node { link, key key: u64 });
+///
+/// trait Sink {
+///     type Payload;
+///     const PAYLOAD_OFFSET: usize;
+/// }
+///
+/// wavl::__adapter!(@payload NodeLink [] [] [
+///     { type Payload = u64; const PAYLOAD_OFFSET: usize = 4096; }
+///     impl Sink for NodeLink
+/// ] Node, [key: u64]);
+///
+/// let mut node = Node { link: Link::new(), key: 1 };
+/// let mut tree = WavlTree::<NodeLink>::new();
+/// assert!(tree.insert(&mut node).is_ok());
+/// let _outside: &mut u64 = tree.first_mut().expect("a node");
+/// ```
 pub unsafe trait Payload: Adapter {
     /// The part of a node a tree lends mutably.
     type Payload;
@@ -554,12 +583,6 @@ macro_rules! __adapter {
         )
         $(where $($bound)+)?;
 
-        // These rules can be called directly, so each checks what it pastes
-        // into an impl header on an item that ends at it first: anything
-        // that does not fit there fails to parse, rather than closing the
-        // header and taking the place of its body.
-        $crate::__adapter!(@headers $name [$($decl)*] [$($arg)*] [$($($bound)+)?]);
-
         // A lifetime parameter shows twice in this header, without an
         // `allow` that a caller's `forbid` would overrule.
         impl<$($decl)*> $crate::__private::Sealed for $name<$($arg)*>
@@ -675,17 +698,6 @@ macro_rules! __adapter {
                 [$($($payload).+ : $payload_ty)?]
         );
     };
-    (
-        @headers $name:ident [$($decl:tt)*] [$($arg:tt)*] [$($bound:tt)*]
-    ) => {
-        const _: () = {
-            struct __WavlHeaders<$($decl)*>(
-                $crate::__private::PhantomData<fn() -> $name<$($arg)*>>,
-            )
-            where
-                $($bound)*;
-        };
-    };
     // An adapter with no parameters is checked where it is declared; a
     // generic one where the tree first reads its key or lends its payload.
     (@check [] $name:ident) => {
@@ -705,17 +717,12 @@ macro_rules! __adapter {
         @payload $name:ident [$($decl:tt)*] [$($arg:tt)*] [$($bound:tt)*]
             $node:ty, [$($payload:ident).+ : $payload_ty:ty]
     ) => {
-        $crate::__adapter!(@headers $name [$($decl)*] [$($arg)*] [$($bound)*]);
-
-        // SAFETY: `PAYLOAD_OFFSET` is the offset of the field of the
-        // adapter's node, which the raw place proves is a `$payload_ty` and
-        // the assertion proves is aligned; the tree checks that it lies
-        // apart from the link and the key.
-        unsafe impl<$($decl)*> $crate::Payload for $name<$($arg)*>
-        where
-            $name<$($arg)*>: $crate::__private::Sized,
-            $($bound)*
-        {
+        $crate::__adapter!(@payload_where [$($bound)*] [$($decl)*] [$($arg)*]
+            $name {
+            // SAFETY: `PAYLOAD_OFFSET` is the offset of the field of the
+            // adapter's node, which the raw place proves is a `$payload_ty`
+            // and the assertion proves is aligned; the tree checks that it
+            // lies apart from the link and the key.
             type Payload = $payload_ty;
 
             // As for the link, `$payload_ty` is pasted once, above, and
@@ -764,8 +771,42 @@ macro_rules! __adapter {
                     __wavl_at,
                 )
             };
-        }
+        });
 
         $crate::__adapter!(@check_payload [$($decl)*] $name);
+    };
+    // The bounds below end at `, (): Sized`: a brace group among them
+    // closes the where clause and takes the place of the body, which would
+    // leave the rest of the paste as a stray comma — the rules check what
+    // they paste into an impl header, even called directly.  A trailing
+    // comma among the bounds is dropped first, so that the two never meet.
+    (
+        @payload_where [$($bound:tt)* ,] [$($decl:tt)*] [$($arg:tt)*]
+            $name:ident $body:tt
+    ) => {
+        unsafe impl<$($decl)*> $crate::Payload for $name<$($arg)*>
+        where
+            $name<$($arg)*>: $crate::__private::Sized,
+            $($bound)*, (): Sized
+        $body
+    };
+    (
+        @payload_where [$($bound:tt)+] [$($decl:tt)*] [$($arg:tt)*]
+            $name:ident $body:tt
+    ) => {
+        unsafe impl<$($decl)*> $crate::Payload for $name<$($arg)*>
+        where
+            $name<$($arg)*>: $crate::__private::Sized,
+            $($bound)*, (): Sized
+        $body
+    };
+    (
+        @payload_where [] [$($decl:tt)*] [$($arg:tt)*] $name:ident $body:tt
+    ) => {
+        unsafe impl<$($decl)*> $crate::Payload for $name<$($arg)*>
+        where
+            $name<$($arg)*>: $crate::__private::Sized,
+            (): Sized
+        $body
     };
 }

@@ -303,7 +303,7 @@ impl Model {
             (q, side)
         };
         // "let x be the 3-child, let y be its sibling, and proceed as
-        // follows: While x is a 3-child and y is a 2-child or 2,2, repeat
+        // follows ... While x is a 3-child and y is a 2-child or 2,2, repeat
         // the following step:"
         let y = loop {
             let (p, side) = place;
@@ -694,4 +694,18 @@ fn sorted_insertions_and_removals_keep_the_bounds() {
         let (height, rank) = compare(&tree, &model);
         bounds(&model, height, rank, m, d);
     }
+}
+
+/// [`Link::new`] returns one whose fields are all zero: no parent, no
+/// children, and an even rank.  Its padding may be uninitialised, so
+/// nothing here reads the bytes of the whole link; what the docs promise
+/// of a link of all zero bytes is in `tests/tree.rs`, as a node and a head
+/// in zeroed memory.
+#[test]
+fn a_new_link_has_all_zero_fields() {
+    let link = Link::new();
+    assert!(link.parent.get().is_none());
+    assert!(link.children[0].get().is_none());
+    assert!(link.children[1].get().is_none());
+    assert!(!link.odd.get());
 }

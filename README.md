@@ -9,7 +9,7 @@ what it says, and how other implementations compare with it; [`docs/decisions.md
 decision and the part of the paper behind it.
 
 - The paper's bottom-up insertion and deletion, case for case: at most two rotations per update, O(1) amortized rank
-  changes, and a height of at most `min(logφ m, 2 lg n)` after m insertions into a tree of n nodes.
+  changes, and a height of at most `min(logφ m, 2 lg n)` for a tree of n nodes, after m insertions since it was empty.
 - A four-word link: the parent, the two children and the rank's parity, the paper's one bit per node. A two-word
   head: the root and the number of nodes, so `len()` is O(1).
 - Distinct keys, as the paper assumes: `insert` hands back a node whose key is already in the tree. Lookups take a
@@ -24,7 +24,8 @@ decision and the part of the paper behind it.
   time that the payload lies apart from the link and the key.
 - No locks and no atomics. A tree is `Send` when its nodes are, and `Sync` when they are both; a walk goes where the
   references it yields may.
-- Debug builds check that an inserted link is on no tree, and that a node removed by pointer is on this tree.
+- Debug builds check that an inserted node is aligned and its link on no tree, that a node removed by pointer is on
+  this tree, and, where one comparison tells, that the link of a linked node was not overwritten.
 
 ```rust
 use wavl::{Link, WavlTree};
@@ -112,8 +113,10 @@ Coverage must be complete: every code region of `src/` runs in the tests, in som
 
 `src/tests.rs` checks the tree against the paper, as above; `tests/tree.rs` checks the public interface,
 `tests/threads.rs` what is `Send` and `Sync` and what is not, `tests/misuse.rs` the misuse that debug builds catch,
-and `tests/checks.rs` the adapter's compile-time checks, run at run time so that coverage reaches them. The
-`compile_fail` doctests in `src/adapter.rs` hold what must not compile.
+`tests/quotes.rs` what `src/lib.rs` quotes from the paper's §2, `tests/documentation.rs` what
+`.github/workflows/lint.yml` promises of its documentation build, and `tests/checks.rs` the adapter's compile-time
+checks, run at run time so that coverage reaches them. The `compile_fail` doctests in `src/adapter.rs` hold what must
+not compile.
 
 CI also packages the crate, builds the library on Rust 1.99.0, the minimum, and lints the Markdown with
 markdownlint-cli2.

@@ -50,6 +50,12 @@ fn is_root(word: Ptr) -> bool {
 
 /// Returns the parent of `x`, or `None` for the root.
 ///
+/// A rebalancing and a walk climb through here, where every node met is
+/// linked: a parent word that is `None` is a link that was overwritten
+/// (the root's holds the marker), which `insert_ptr` forbids ("nothing but
+/// the tree may write its link").  `release_all`, which runs in `Drop` and
+/// may meet a forgotten tree's stale links, reads the word itself.
+///
 /// # Safety
 ///
 /// `x` must be the link of a live node.
@@ -57,6 +63,7 @@ fn is_root(word: Ptr) -> bool {
 pub unsafe fn parent(x: Ptr) -> Option<Ptr> {
     // SAFETY: the caller's.
     let word = unsafe { x.as_ref() }.parent.get();
+    debug_assert!(word.is_some(), "wavl tree: the climbing link is on no tree");
     word.filter(|&word| !is_root(word))
 }
 
@@ -299,6 +306,14 @@ pub unsafe fn remove(root: &mut Option<Ptr>, n: Ptr) {
     unsafe {
         let link = n.as_ref();
         let word = link.parent.get();
+        debug_assert!(
+            word.is_some(),
+            "wavl tree: the leaving link is on no tree",
+        );
+        debug_assert!(
+            !word.is_some_and(is_root) || *root == Some(n),
+            "wavl tree: the leaving node is another tree's root",
+        );
         let (left, right) = (child(n, LEFT), child(n, RIGHT));
         // The place that leaves: its parent, `None` for the root, the side
         // of the parent it is on, and whether it was a 2-child.
@@ -314,7 +329,10 @@ pub unsafe fn remove(root: &mut Option<Ptr>, n: Ptr) {
                 // leaves places and ranks as the paper's swap leaves them, and
                 // the place of `s`, with no left child, leaves.
                 let s = extreme(right, LEFT);
-                let q = parent(s).unwrap_or(n);
+                // The parent of `s`, or `n` itself, by the pointer given: the
+                // one that `s` holds may not reach a node that its owner
+                // borrows as `&mut`, as a `Drop` that removes it does.
+                let q = parent(s).filter(|&q| q != n).unwrap_or(n);
                 let c = child(s, RIGHT);
                 // The rank difference of `s`, against the rank its parent's
                 // place keeps: that of `n` when `q` is `n`.
@@ -491,7 +509,8 @@ unsafe fn rotate_after_remove(
     }
 }
 
-/// Marks `link` as on no tree: all zero bytes, as [`Link::new`] makes it.
+/// Marks `link` as on no tree: all its fields zero, as [`Link::new`] makes
+/// them.
 #[inline]
 fn release(link: &Link) {
     link.parent.set(None);
@@ -530,10 +549,18 @@ pub unsafe fn step(x: Ptr, side: Side) -> Ptr {
             return extreme(c, !side);
         }
         // The next node is the nearest ancestor that `x` lies on the other
-        // side of; there is one, since a node follows `x`.
+        // side of; there is one, since a node follows `x` — a caller that
+        // removes a node the walk has not yielded yet leaves that promise
+        // unmet.
         let mut x = x;
         loop {
-            let p = parent(x).unwrap_unchecked();
+            let p = parent(x);
+            debug_assert!(
+                p.is_some(),
+                "wavl tree: the walk found no node after the one it yielded",
+            );
+            // SAFETY: the promise above, which the assertion checks.
+            let p = p.unwrap_unchecked();
             if side_of(p, x) != side {
                 return p;
             }
@@ -557,7 +584,10 @@ pub unsafe fn release_all(root: Option<Ptr>) {
                 at = Some(c);
                 continue;
             }
-            let p = parent(x);
+            // The word itself, with no check: this runs in `Drop`, where a
+            // panic would abort, and may meet a forgotten tree's stale
+            // links.
+            let p = x.as_ref().parent.get().filter(|&word| !is_root(word));
             if let Some(p) = p {
                 set_child(p, side_of(p, x), None);
             }

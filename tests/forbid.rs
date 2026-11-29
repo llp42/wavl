@@ -4,9 +4,11 @@
 //! `adapter!` in a crate that forbids lints.  A `forbid` overrules an
 //! `allow`, so an expansion that allowed a lint, dead code or single-use
 //! lifetimes, would declare no adapter in a crate that forbids it.  The
-//! expansion allows nothing, so adapters declare here, generic ones too.
+//! expansion allows nothing, so adapters declare here, generic ones too:
+//! the reserved prefix gives its one name the shape of a function, which
+//! no naming lint of a caller's `forbid` trips.
 
-#![forbid(dead_code, single_use_lifetimes, unsafe_code)]
+#![forbid(dead_code, non_camel_case_types, single_use_lifetimes, unsafe_code)]
 
 use wavl::{Link, WavlTree};
 
