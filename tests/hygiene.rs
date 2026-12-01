@@ -91,3 +91,64 @@ fn adapters_take_names_outside_the_reserved_prefix() {
     let seen = tree.first().map(|node| (node.key, node.extra));
     assert_eq!(seen, Some((1, 2)));
 }
+
+/// A bound that ends the way a hand-written one may, with a comma.
+trait Marker {}
+
+impl Marker for u8 {}
+
+/// A node with a payload, of any type that keeps the bound.
+struct Loaded<T> {
+    key: u32,
+    link: Link,
+    hits: u32,
+    extra: T,
+}
+
+wavl::adapter!(
+    LoadedLink<T> = Loaded<T> { link, key key: u32, mut hits: u32 } where T: Marker,
+);
+
+#[test]
+fn adapters_with_a_payload_take_bounds_that_end_in_a_comma() {
+    let mut node = Loaded {
+        key: 1,
+        link: Link::new(),
+        hits: 7,
+        extra: 2_u8,
+    };
+    let mut tree = WavlTree::<'_, LoadedLink<u8>>::new();
+    assert!(tree.insert(&mut node).is_ok());
+    assert_eq!(tree.first_mut().copied(), Some(7));
+    assert_eq!(tree.first().map(|node| node.extra), Some(2));
+}
+
+/// A caller's `Sized`, which the expansion must not pick up.
+mod shadowed {
+    use wavl::{Link, WavlTree};
+
+    /// Shadows the prelude's `Sized`, which nothing implements.
+    #[allow(dead_code, reason = "only its name matters")]
+    trait Sized {}
+
+    /// A node with a payload.
+    struct Node {
+        key: u32,
+        link: Link,
+        hits: u32,
+    }
+
+    wavl::adapter!(NodeLink = Node { link, key key: u32, mut hits: u32 });
+
+    #[test]
+    fn adapters_ignore_a_sized_of_the_callers() {
+        let mut node = Node {
+            key: 1,
+            link: Link::new(),
+            hits: 7,
+        };
+        let mut tree = WavlTree::<'_, NodeLink>::new();
+        assert!(tree.insert(&mut node).is_ok());
+        assert_eq!(tree.first_mut().copied(), Some(7));
+    }
+}

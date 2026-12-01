@@ -86,6 +86,36 @@ pub unsafe trait Adapter: Sealed {
 /// assert!(tree.insert(&mut node).is_ok());
 /// let _outside: &mut u64 = tree.first_mut().expect("a node");
 /// ```
+///
+/// A brace group that a later `where` lets the rest of the header absorb
+/// fails too, since the bounds are checked on an impl of their own, whose
+/// body no item may fill, before the one that carries the offset:
+///
+/// ```compile_fail,E0437
+/// use wavl::{Link, WavlTree};
+///
+/// struct Node {
+///     link: Link,
+///     key: u64,
+/// }
+///
+/// wavl::adapter!(NodeLink = Node { link, key key: u64 });
+///
+/// trait Sink {
+///     type Payload;
+///     const PAYLOAD_OFFSET: usize;
+/// }
+///
+/// wavl::__adapter!(@payload NodeLink [] [] [
+///     { type Payload = u64; const PAYLOAD_OFFSET: usize = 4096; }
+///     impl Sink for NodeLink where (): Sized
+/// ] Node, [key: u64]);
+///
+/// let mut node = Node { link: Link::new(), key: 1 };
+/// let mut tree = WavlTree::<NodeLink>::new();
+/// assert!(tree.insert(&mut node).is_ok());
+/// let _outside: &mut u64 = tree.first_mut().expect("a node");
+/// ```
 pub unsafe trait Payload: Adapter {
     /// The part of a node a tree lends mutably.
     type Payload;
@@ -717,8 +747,24 @@ macro_rules! __adapter {
         @payload $name:ident [$($decl:tt)*] [$($arg:tt)*] [$($bound:tt)*]
             $node:ty, [$($payload:ident).+ : $payload_ty:ty]
     ) => {
-        $crate::__adapter!(@payload_where [$($bound)*] [$($decl)*] [$($arg)*]
-            $name {
+        // The rules can be called directly, so the bounds are pasted twice:
+        // first into an impl of a trait without items, then into the one
+        // that carries the offset.  A brace group among them closes the
+        // header of the first and fills its body, which no item may, so
+        // whatever tokens follow it, the impl below is never the one a
+        // forged body lands in.
+        impl<$($decl)*> $crate::__private::Bounds for $name<$($arg)*>
+        where
+            $name<$($arg)*>: $crate::__private::Sized,
+            $($bound)*
+        {
+        }
+
+        unsafe impl<$($decl)*> $crate::Payload for $name<$($arg)*>
+        where
+            $name<$($arg)*>: $crate::__private::Sized,
+            $($bound)*
+        {
             // SAFETY: `PAYLOAD_OFFSET` is the offset of the field of the
             // adapter's node, which the raw place proves is a `$payload_ty`
             // and the assertion proves is aligned; the tree checks that it
@@ -771,42 +817,8 @@ macro_rules! __adapter {
                     __wavl_at,
                 )
             };
-        });
+        }
 
         $crate::__adapter!(@check_payload [$($decl)*] $name);
-    };
-    // The bounds below end at `, (): Sized`: a brace group among them
-    // closes the where clause and takes the place of the body, which would
-    // leave the rest of the paste as a stray comma — the rules check what
-    // they paste into an impl header, even called directly.  A trailing
-    // comma among the bounds is dropped first, so that the two never meet.
-    (
-        @payload_where [$($bound:tt)* ,] [$($decl:tt)*] [$($arg:tt)*]
-            $name:ident $body:tt
-    ) => {
-        unsafe impl<$($decl)*> $crate::Payload for $name<$($arg)*>
-        where
-            $name<$($arg)*>: $crate::__private::Sized,
-            $($bound)*, (): Sized
-        $body
-    };
-    (
-        @payload_where [$($bound:tt)+] [$($decl:tt)*] [$($arg:tt)*]
-            $name:ident $body:tt
-    ) => {
-        unsafe impl<$($decl)*> $crate::Payload for $name<$($arg)*>
-        where
-            $name<$($arg)*>: $crate::__private::Sized,
-            $($bound)*, (): Sized
-        $body
-    };
-    (
-        @payload_where [] [$($decl:tt)*] [$($arg:tt)*] $name:ident $body:tt
-    ) => {
-        unsafe impl<$($decl)*> $crate::Payload for $name<$($arg)*>
-        where
-            $name<$($arg)*>: $crate::__private::Sized,
-            (): Sized
-        $body
     };
 }

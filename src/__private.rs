@@ -22,6 +22,13 @@ use crate::Link;
 /// implements it.
 pub trait Sealed {}
 
+/// Holds an adapter's bounds to a header, before its `Payload` impl.
+///
+/// A brace group among them closes this impl's header and fills its body,
+/// which no item may, so it fails to compile here instead of forging the
+/// offset there.
+pub trait Bounds {}
+
 /// Returns whether a field `offset` bytes into every `Node` is aligned for
 /// a `Field`: its offset is, and every node is aligned at least as much.
 #[must_use]
