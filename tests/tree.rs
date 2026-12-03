@@ -56,7 +56,10 @@ fn an_empty_tree_holds_nothing() {
     assert!(tree.get_mut(&1).is_none());
     assert_eq!(tree.iter().len(), 0);
     assert!(tree.iter().next().is_none() && tree.iter().next_back().is_none());
-    assert!(tree.iter_mut().next().is_none());
+    assert!(
+        tree.iter_mut().next().is_none()
+            && tree.iter_mut().next_back().is_none()
+    );
     assert_eq!(tree.iter_ptr().size_hint(), (0, Some(0)));
     tree.clear();
     assert!(Tree::default().is_empty());

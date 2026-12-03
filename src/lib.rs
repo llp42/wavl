@@ -91,8 +91,11 @@
 //! [`Link::is_linked`] reads; a tree that is forgotten, or overwritten
 //! without being dropped, leaves its nodes marked as linked.  Debug builds
 //! check that an inserted node is aligned and its link on no tree, that a
-//! node removed by pointer is on this tree, and, where one comparison
-//! tells, that the link of a linked node was not overwritten.
+//! node removed by pointer is on this tree, that a node that leaves is its
+//! parent's child, that a query lies outside the node or payload that is
+//! handed out, that the head does too, that a walk finds a node after the
+//! one it yielded, and, where one comparison tells, that the link of a
+//! linked node was not overwritten.
 //!
 //! [`BTreeMap`]: https://doc.rust-lang.org/std/collections/struct.BTreeMap.html
 
@@ -111,6 +114,11 @@ mod iter;
 mod raw;
 #[cfg(test)]
 mod tests;
+
+/// The README's example, run as a doctest so that it cannot rot.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
 
 pub use adapter::{Adapter, Payload};
 use adapter::{key_of, link_of, node_of, payload_of};
@@ -241,12 +249,23 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
     /// Empties the tree in O(n), marking every node's link as on no tree.
     /// The nodes inserted as `&'nodes mut` stay borrowed until `'nodes`
     /// ends.
+    ///
+    /// # Panics
+    ///
+    /// Debug builds panic when the walk that frees the tree meets a link
+    /// that was overwritten while linked.  Dropping the tree does not
+    /// check: a panic in `drop` while another unwinds aborts.
     #[inline]
     pub fn clear(&mut self) {
+        self.release(true);
+    }
+
+    #[inline]
+    fn release(&mut self, strict: bool) {
         let root = self.root.take();
         self.len = 0;
         // SAFETY: the nodes of this tree are live.
-        unsafe { raw::release_all(root) };
+        unsafe { raw::release_all(root, strict) };
     }
 
     /// Returns the node with the least key, or `None` when empty, in
@@ -306,7 +325,8 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
     ///
     /// # Panics
     ///
-    /// Debug builds panic when the head lies inside the node that leaves.
+    /// Debug builds panic when the head lies inside the node that leaves,
+    /// or when the walk meets a link that was overwritten while linked.
     #[must_use]
     #[inline]
     pub fn pop_first(&mut self) -> Option<&'nodes mut A::Node> {
@@ -326,7 +346,8 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
     ///
     /// # Panics
     ///
-    /// Debug builds panic when the head lies inside the node that leaves.
+    /// Debug builds panic when the head lies inside the node that leaves,
+    /// or when the walk meets a link that was overwritten while linked.
     #[must_use]
     #[inline]
     pub fn pop_last(&mut self) -> Option<&'nodes mut A::Node> {
@@ -342,6 +363,11 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
 
     /// Unlinks the node with the least key and returns the pointer it was
     /// inserted with, or `None` when empty, in O(log n).
+    ///
+    /// # Panics
+    ///
+    /// Debug builds panic when the walk meets a link that was overwritten
+    /// while linked.
     #[must_use]
     #[inline]
     pub fn pop_first_ptr(&mut self) -> Option<NonNull<A::Node>> {
@@ -353,6 +379,11 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
 
     /// Unlinks the node with the greatest key and returns the pointer it
     /// was inserted with, or `None` when empty, in O(log n).
+    ///
+    /// # Panics
+    ///
+    /// Debug builds panic when the walk meets a link that was overwritten
+    /// while linked.
     #[must_use]
     #[inline]
     pub fn pop_last_ptr(&mut self) -> Option<NonNull<A::Node>> {
@@ -369,7 +400,9 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
     /// # Panics
     ///
     /// In debug builds, when the node's link is on no tree or on another
-    /// tree, which costs O(log n) to tell.
+    /// tree, which costs O(log n) to tell, when the node is not its
+    /// parent's child, or when the walk meets a link that was overwritten
+    /// while linked.
     ///
     /// # Safety
     ///
@@ -442,7 +475,8 @@ where
     ///
     /// # Panics
     ///
-    /// In debug builds, when the node's link is marked as on a tree.  When
+    /// In debug builds, when the node's link is marked as on a tree, or
+    /// when the walk meets a link that was overwritten while linked.  When
     /// a comparison of keys panics, the tree is as it was.
     #[inline]
     pub fn insert(
@@ -468,9 +502,10 @@ where
     /// # Panics
     ///
     /// In debug builds, when `node` is not aligned, when its link is marked
-    /// as on a tree, or when the node with an equal key is this one, whose
-    /// link was overwritten.  When a comparison of keys panics, the tree is
-    /// as it was.
+    /// as on a tree, when the node with an equal key is this one, whose
+    /// link was overwritten, or when the walk meets a link that was
+    /// overwritten while linked.  When a comparison of keys panics, the tree
+    /// is as it was.
     ///
     /// # Safety
     ///
@@ -600,7 +635,8 @@ where
     ///
     /// When a comparison of keys panics, the tree is as it was.  Debug
     /// builds also panic when the query's bytes lie in the node that
-    /// leaves, or when the head lies inside it.
+    /// leaves, when the head lies inside it, or when the walk meets a link
+    /// that was overwritten while linked.
     #[must_use]
     #[inline]
     pub fn remove<Q>(&mut self, key: &Q) -> Option<&'nodes mut A::Node>
@@ -637,7 +673,9 @@ where
     ///
     /// # Panics
     ///
-    /// When a comparison of keys panics, the tree is as it was.
+    /// When a comparison of keys panics, the tree is as it was.  Debug
+    /// builds also panic when the walk meets a link that was overwritten
+    /// while linked.
     #[must_use]
     #[inline]
     pub fn remove_ptr<Q>(&mut self, key: &Q) -> Option<NonNull<A::Node>>
@@ -683,6 +721,10 @@ where
 impl<A: Payload> WavlTree<'_, A> {
     /// Returns the payload of the node with the least key, or `None` when
     /// empty, in O(log n).
+    ///
+    /// # Panics
+    ///
+    /// Debug builds panic when the head lies inside the payload it lends.
     #[must_use]
     #[inline]
     pub fn first_mut(&mut self) -> Option<&mut A::Payload> {
@@ -697,6 +739,10 @@ impl<A: Payload> WavlTree<'_, A> {
 
     /// Returns the payload of the node with the greatest key, or `None`
     /// when empty, in O(log n).
+    ///
+    /// # Panics
+    ///
+    /// Debug builds panic when the head lies inside the payload it lends.
     #[must_use]
     #[inline]
     pub fn last_mut(&mut self) -> Option<&mut A::Payload> {
@@ -710,10 +756,19 @@ impl<A: Payload> WavlTree<'_, A> {
 
     /// Returns an iterator over the nodes' payloads, in the order of their
     /// keys; reversed, from the greatest key down.
+    ///
+    /// # Panics
+    ///
+    /// Debug builds panic, when the iterator yields a payload, if the head
+    /// lies inside it.
     #[must_use]
     #[inline]
     pub fn iter_mut(&mut self) -> IterMut<'_, A> {
-        IterMut::new(self.iter_ptr())
+        IterMut::new(
+            self.iter_ptr(),
+            #[cfg(debug_assertions)]
+            (core::ptr::from_ref(self).cast::<u8>(), size_of::<Self>()),
+        )
     }
 }
 
@@ -728,7 +783,7 @@ where
     ///
     /// When a comparison of keys panics, the tree is as it was.  Debug
     /// builds also panic when the query's bytes lie in the payload it
-    /// lends.
+    /// lends, or when the head lies inside it.
     #[must_use]
     #[inline]
     pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut A::Payload>
@@ -757,13 +812,13 @@ where
 }
 
 /// Returns whether the `size` bytes at `at` overlap the `len` bytes at
-/// `place`.  A call that hands out a reference to a node must find its
+/// `place`; a zero-sized place has no bytes, so it overlaps nothing.  A call that hands out a reference to a node must find its
 /// own argument outside the bytes it hands out, since the reference must
 /// then be the only way to them.
 #[cfg(debug_assertions)]
 fn overlaps(place: *const u8, len: usize, at: *const u8, size: usize) -> bool {
     let (a, b) = (place.addr(), at.addr());
-    a < b.wrapping_add(size) && b < a.wrapping_add(len)
+    len != 0 && size != 0 && a < b.wrapping_add(size) && b < a.wrapping_add(len)
 }
 
 impl<A: Adapter> WavlTree<'_, A> {
@@ -792,7 +847,7 @@ impl<A: Adapter> WavlTree<'_, A> {
 impl<A: Payload> WavlTree<'_, A> {
     /// Debug check for a call that hands out a `&mut` to a node's
     /// payload: the head must lie outside the payload, for the reason
-    /// [`assert_the_head_is_outside`] gives of the whole node.
+    /// [`Self::assert_the_head_is_outside`] gives of the whole node.
     ///
     /// # Panics
     ///
@@ -825,7 +880,9 @@ impl<A: Adapter> Drop for WavlTree<'_, A> {
     /// Marks the links of the nodes still on the tree as on no tree.
     #[inline]
     fn drop(&mut self) {
-        self.clear();
+        // No check of the links: a panic here, while another unwinds,
+        // aborts.
+        self.release(false);
     }
 }
 

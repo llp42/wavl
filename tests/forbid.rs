@@ -4,9 +4,10 @@
 //! `adapter!` in a crate that forbids lints.  A `forbid` overrules an
 //! `allow`, so an expansion that allowed a lint, dead code or single-use
 //! lifetimes, would declare no adapter in a crate that forbids it.  The
-//! expansion allows nothing, so adapters declare here, generic ones too:
-//! the reserved prefix gives its one name the shape of a function, which
-//! no naming lint of a caller's `forbid` trips.
+//! expansion allows nothing, so adapters declare here, generic ones too.
+//! The one item it declares for a payload, a lower case struct that is
+//! never built, trips no lint of a caller's `forbid`: a macro of another
+//! crate expands it, and the lints leave such an expansion alone.
 
 #![forbid(dead_code, non_camel_case_types, single_use_lifetimes, unsafe_code)]
 

@@ -11,9 +11,10 @@
 //! steps (Theorem 4.1) and 3m + 2d promote steps (Theorem 4.2), and a
 //! height of at most 2 lg n (Theorem 3.1) and `logφ m` (Theorem 4.3).
 
-use crate::adapter::{key_of, node_of};
+use crate::adapter::{key_of, link_of, node_of};
 use crate::raw::{self, LEFT, Ptr, RIGHT, Side};
 use crate::{Link, WavlTree};
+use core::ptr::NonNull;
 use std::cell::Cell;
 use std::vec::Vec;
 
@@ -708,4 +709,62 @@ fn a_new_link_has_all_zero_fields() {
     assert!(link.children[0].get().is_none());
     assert!(link.children[1].get().is_none());
     assert!(!link.odd.get());
+}
+
+/// The docs promise that `clear` and `Drop` run "in O(n), with no stack":
+/// `raw::release_all` unlinks a leaf at a time, and the walks (`extreme`,
+/// `step`) are loops too, so a tree as deep as a chain of 200 000 nodes,
+/// which no rebalancing makes but a link-level builder can, needs no
+/// stack deeper than a few frames: a recursive walk, at a few dozen bytes
+/// a frame, overflows the 2 MiB of a test thread.
+#[test]
+fn walks_and_clearing_need_no_stack_however_deep_the_tree() {
+    const DEPTH: usize = if cfg!(miri) { 500 } else { 200_000 };
+    /// Links the items as a chain down the left children, the first item
+    /// the root, and returns the root's link.
+    fn chain(items: &mut [Item]) -> Ptr {
+        let nodes: Vec<NonNull<Item>> =
+            items.iter_mut().map(NonNull::from).collect();
+        // SAFETY: the nodes are live, and the links are the items'.
+        unsafe {
+            let links: Vec<Ptr> = nodes
+                .iter()
+                .map(|&node| link_of::<ItemLink>(node))
+                .collect();
+            for (at, link) in links.iter().enumerate() {
+                let parent = if at == 0 { raw::ROOT } else { links[at - 1] };
+                link.as_ref().parent.set(Some(parent));
+                link.as_ref().children[0].set(links.get(at + 1).copied());
+            }
+            links[0]
+        }
+    }
+    // The keys run backwards, so the walk from the front climbs the whole
+    // chain.
+    let mut items: Vec<Item> = (0..DEPTH)
+        .map(|at| Item {
+            key: u32::try_from(DEPTH - at).expect("a small key"),
+            link: Link::new(),
+        })
+        .collect();
+    let mut tree = WavlTree::<ItemLink>::new();
+    tree.root = Some(chain(&mut items));
+    tree.len = DEPTH;
+    assert_eq!(tree.iter().count(), DEPTH);
+    assert_eq!(tree.iter().rev().count(), DEPTH);
+    assert_eq!(tree.first().map(|item| item.key), Some(1));
+    assert_eq!(
+        tree.last().map(|item| item.key),
+        Some(u32::try_from(DEPTH).expect("a small depth")),
+    );
+    tree.clear();
+    assert!(tree.is_empty());
+    drop(tree);
+    assert!(items.iter().all(|item| !item.link.is_linked()));
+    // Dropping walks the same way.
+    let mut tree = WavlTree::<ItemLink>::new();
+    tree.root = Some(chain(&mut items));
+    tree.len = DEPTH;
+    drop(tree);
+    assert!(items.iter().all(|item| !item.link.is_linked()));
 }

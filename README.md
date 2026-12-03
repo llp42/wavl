@@ -25,7 +25,9 @@ decision and the part of the paper behind it.
 - No locks and no atomics. A tree is `Send` when its nodes are, and `Sync` when they are both; a walk goes where the
   references it yields may.
 - Debug builds check that an inserted node is aligned and its link on no tree, that a node removed by pointer is on
-  this tree, and, where one comparison tells, that the link of a linked node was not overwritten.
+  this tree, that a node that leaves is its parent's child, that a query lies outside the node or payload that is
+  handed out, that the head does too, that a walk finds a node after the one it yielded, and, where one comparison
+  tells, that the link of a linked node was not overwritten.
 
 ```rust
 use wavl::{Link, WavlTree};

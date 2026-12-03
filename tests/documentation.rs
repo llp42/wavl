@@ -63,6 +63,18 @@ fn a_missing_doc_fails_the_documentation_build() {
         ),
         "a documented item fails the documentation build",
     );
+    // lint.yml also says a broken intra-doc link fails the build, which
+    // `warnings = "deny"` in Cargo.toml, copied here, brings about.
+    assert!(
+        !documents(
+            "\n/// Links [`nowhere_at_all`].\npub fn linked_by_the_check() {}\n"
+        ),
+        "a broken intra-doc link passes the documentation build",
+    );
+    assert!(
+        documents("\n/// Links [`Link`].\npub fn linked_by_the_check() {}\n"),
+        "a working intra-doc link fails the documentation build",
+    );
 }
 
 /// Returns where `needle` occurs in `haystack`, one byte at a time, as

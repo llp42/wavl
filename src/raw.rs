@@ -67,6 +67,31 @@ pub unsafe fn parent(x: Ptr) -> Option<Ptr> {
     word.filter(|&word| !is_root(word))
 }
 
+/// Returns the parent of `x` as [`parent`] does, for a climb that reads the
+/// parent next, and in debug builds checks that the parent has `x` as a
+/// child, which a link overwritten by a copy of another's fails.  It reads
+/// the parent's links, which [`remove`] must not do through the pointer a
+/// node's child holds, since the node may be borrowed as `&mut` by a
+/// `Drop` that removes it.
+///
+/// # Safety
+///
+/// `x` must be the link of a live node, and its parent a live node that the
+/// caller may read.
+#[inline]
+unsafe fn climb(x: Ptr) -> Option<Ptr> {
+    // SAFETY: the caller's.
+    let word = unsafe { parent(x) };
+    debug_assert!(
+        // SAFETY: the caller's.
+        word.is_none_or(|p| unsafe {
+            child(p, LEFT) == Some(x) || child(p, RIGHT) == Some(x)
+        }),
+        "wavl tree: the climbing link is not its parent's child",
+    );
+    word
+}
+
 /// Returns the child of `x` on `side`.
 ///
 /// # Safety
@@ -250,7 +275,7 @@ unsafe fn rebalance_after_insert(root: &mut Option<Ptr>, mut x: Ptr) {
     unsafe {
         // "While p(x) ≠ null and p(x) is 0,1, repeat the following step:"
         let (z, side) = loop {
-            let Some(p) = parent(x) else { return };
+            let Some(p) = climb(x) else { return };
             // x's rank difference is 0 or 1, so 0 when the parities match.
             if odd(Some(x)) != odd(Some(p)) {
                 // x is a 1-child: the rank rule holds.
@@ -313,6 +338,12 @@ pub unsafe fn remove(root: &mut Option<Ptr>, n: Ptr) {
         debug_assert!(
             !word.is_some_and(is_root) || *root == Some(n),
             "wavl tree: the leaving node is another tree's root",
+        );
+        debug_assert!(
+            word.filter(|&word| !is_root(word)).is_none_or(|p| {
+                child(p, LEFT) == Some(n) || child(p, RIGHT) == Some(n)
+            }),
+            "wavl tree: the leaving node is not its parent's child",
         );
         let (left, right) = (child(n, LEFT), child(n, RIGHT));
         // The place that leaves: its parent, `None` for the root, the side
@@ -409,7 +440,7 @@ unsafe fn rebalance_after_remove(
             flip(p);
             #[cfg(test)]
             crate::tests::record(crate::tests::Step::LeafDemote);
-            let Some(g) = parent(p) else { return };
+            let Some(g) = climb(p) else { return };
             // p's rank difference was 1 or 2 and is now 2 or 3: 3 when the
             // parities differ.
             if odd(Some(p)) == odd(Some(g)) {
@@ -449,7 +480,7 @@ unsafe fn rebalance_after_remove(
             }
             // "In either case, let x = p(x), and let y be the sibling of
             // x."  x's rank difference was 1 or 2 and is now 2 or 3.
-            let Some(g) = parent(p) else { return };
+            let Some(g) = climb(p) else { return };
             if odd(Some(p)) == odd(Some(g)) {
                 return;
             }
@@ -575,7 +606,8 @@ pub unsafe fn step(x: Ptr, side: Side) -> Ptr {
 /// # Safety
 ///
 /// `root` must be `None` or the root of a tree whose nodes are live.
-pub unsafe fn release_all(root: Option<Ptr>) {
+/// `strict` makes debug builds panic on a link that was overwritten.
+pub unsafe fn release_all(root: Option<Ptr>, strict: bool) {
     let mut at = root;
     while let Some(x) = at {
         // SAFETY: the caller's; every node reached is in the tree.
@@ -584,10 +616,18 @@ pub unsafe fn release_all(root: Option<Ptr>) {
                 at = Some(c);
                 continue;
             }
-            // The word itself, with no check: this runs in `Drop`, where a
-            // panic would abort, and may meet a forgotten tree's stale
-            // links.
-            let p = x.as_ref().parent.get().filter(|&word| !is_root(word));
+            // The word itself: `Drop` passes `strict` as false, since a panic
+            // there would abort, and it may meet a forgotten tree's stale
+            // links.  `clear` checks that a leaf without a parent is the
+            // root, which an overwritten link is not.
+            let word = x.as_ref().parent.get();
+            let p = word.filter(|&word| !is_root(word));
+            debug_assert!(
+                !strict
+                    || p.is_some()
+                    || (word == Some(ROOT) && Some(x) == root),
+                "wavl tree: the walk that frees the tree met a link with no parent that is not the root's",
+            );
             if let Some(p) = p {
                 set_child(p, side_of(p, x), None);
             }

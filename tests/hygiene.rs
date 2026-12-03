@@ -152,3 +152,58 @@ mod shadowed {
         assert_eq!(tree.first_mut().copied(), Some(7));
     }
 }
+
+/// A node of any type, lifetime and length.
+struct Touching<'a, T, const N: usize> {
+    key: u32,
+    link: Link,
+    extra: (&'a T, [u8; N]),
+}
+
+// The `>` touches the `=`, which the lexer reads as the one token `>=`.
+wavl::adapter!(TouchingLink<'a, T, const N: usize>= Touching<'a, T, N> { link, key key: u32 });
+
+#[test]
+fn parameters_may_touch_the_equals_sign() {
+    let value = 3_u8;
+    let mut node = Touching {
+        key: 1,
+        link: Link::new(),
+        extra: (&value, [0_u8; 2]),
+    };
+    let mut tree = WavlTree::<'_, TouchingLink<'_, u8, 2>>::new();
+    assert!(tree.insert(&mut node).is_ok());
+    assert_eq!(tree.first().map(|node| node.extra.0), Some(&3));
+}
+
+/// A type alias a const parameter may have.
+mod sizes {
+    /// The length of a node's tail.
+    pub type Len = usize;
+}
+
+/// A node of any length.
+struct Tail<const N: usize> {
+    key: u32,
+    link: Link,
+}
+
+// The type of the const parameter is a path, which touches the `=` too.
+wavl::adapter!(AliasLink<const N: sizes::Len>= Tail<N> { link, key key: u32 });
+wavl::adapter!(PrimitiveLink<const N: std::primitive::usize>= Tail<N> { link, key key: u32 });
+wavl::adapter!(AbsoluteLink<const N: ::std::primitive::usize>= Tail<N> { link, key key: u32 });
+
+#[test]
+fn const_parameters_of_a_path_type_may_touch_the_equals_sign() {
+    let mut node = Tail::<2> {
+        key: 1,
+        link: Link::new(),
+    };
+    let mut tree = WavlTree::<'_, AliasLink<2>>::new();
+    assert!(tree.insert(&mut node).is_ok());
+    assert_eq!(tree.first().map(|node| node.key), Some(1));
+    let _ = (
+        WavlTree::<'_, PrimitiveLink<2>>::new(),
+        WavlTree::<'_, AbsoluteLink<2>>::new(),
+    );
+}
