@@ -16,7 +16,12 @@ const SECTION_2: &str = "If they are equal, we have found the desired item. \
 /// Each passage in double quotes that a comment of `src/lib.rs` cites as
 /// "(§2)", split where "..." leaves words out, is in the paper, but for its
 /// spacing and a final stop.
+///
+/// Miri skips it: the test compares text and runs no unsafe code, and Miri's
+/// Tree Borrows takes minutes over the 46 KiB of `src/lib.rs` that it reads,
+/// which is most of the 600 seconds that `limit.sh` gives a whole run.
 #[test]
+#[cfg_attr(miri, ignore = "compares text, and Tree Borrows is too slow at it")]
 fn passages_quoted_from_section_2_are_the_papers_words() {
     // Stepwise collects, a character-by-character join and the scan below:
     // a fused chain over the source, a slice-by-slice copy out of it and
