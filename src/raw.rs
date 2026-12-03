@@ -92,6 +92,29 @@ unsafe fn climb(x: Ptr) -> Option<Ptr> {
     word
 }
 
+/// Returns both children of `x`, the left then the right, read at once, so
+/// that a caller who picks one after a comparison does not wait for the
+/// comparison to read it: the key may lie in another cache line than the
+/// links.  The left is read volatile, which keeps the two reads apart: left to
+/// itself, the compiler turns a pick of one of two reads into one read from a
+/// computed place, which waits for the comparison.
+///
+/// # Safety
+///
+/// `x` must be the link of a live node.
+#[inline]
+pub unsafe fn children(x: Ptr) -> (Option<Ptr>, Option<Ptr>) {
+    // SAFETY: the caller's; the word is a pointer or null, which is how an
+    // `Option<NonNull>` is laid out, read in place.
+    unsafe {
+        let link = x.as_ref();
+        let left = core::ptr::read_volatile(
+            link.children[0].as_ptr().cast::<*mut Link>(),
+        );
+        (NonNull::new(left), link.children[1].get())
+    }
+}
+
 /// Returns the child of `x` on `side`.
 ///
 /// # Safety

@@ -568,21 +568,23 @@ where
         let mut at = self.root;
         while let Some(x) = at {
             // SAFETY: the nodes of this tree are live.
-            let other = unsafe { key_of::<A>(node_of::<A>(x)).as_ref() };
-            side = match key.cmp(other) {
-                Ordering::Less => LEFT,
-                Ordering::Greater => RIGHT,
-                Ordering::Equal => {
-                    debug_assert!(
-                        x != link,
-                        "wavl tree: the node is already on this tree",
-                    );
-                    return Err(node);
-                }
-            };
-            place = Some(x);
+            let (left, right) = unsafe { raw::children(x) };
             // SAFETY: as above.
-            at = unsafe { raw::child(x, side) };
+            let other = unsafe { key_of::<A>(node_of::<A>(x)).as_ref() };
+            let order = key.cmp(other);
+            if order == Ordering::Equal {
+                debug_assert!(
+                    x != link,
+                    "wavl tree: the node is already on this tree",
+                );
+                return Err(node);
+            }
+            // As in `find`: the side, and the child on it, are selected,
+            // not branched on.
+            let greater = order == Ordering::Greater;
+            side = if greater { RIGHT } else { LEFT };
+            place = Some(x);
+            at = core::hint::select_unpredictable(greater, right, left);
         }
         // SAFETY: `place` is the last node the search reached, whose child
         // on `side` is missing, and the node's link is on no tree.
@@ -705,14 +707,23 @@ where
         let mut at = self.root;
         while let Some(x) = at {
             // SAFETY: the nodes of this tree are live.
-            let other = unsafe { key_of::<A>(node_of::<A>(x)).as_ref() };
-            let side = match key.cmp(other.borrow()) {
-                Ordering::Less => LEFT,
-                Ordering::Greater => RIGHT,
-                Ordering::Equal => return Some(x),
-            };
+            let (left, right) = unsafe { raw::children(x) };
             // SAFETY: as above.
-            at = unsafe { raw::child(x, side) };
+            let other = unsafe { key_of::<A>(node_of::<A>(x)).as_ref() };
+            let order = key.cmp(other.borrow());
+            if order == Ordering::Equal {
+                return Some(x);
+            }
+            // Unequal keys go to the right when the search key is the
+            // greater and to the left when it is the lesser: a select of
+            // the two children read above, not a branch, since which one it
+            // is, in a search of keys that arrive in no order, is a guess
+            // either way.
+            at = core::hint::select_unpredictable(
+                order == Ordering::Greater,
+                right,
+                left,
+            );
         }
         None
     }
