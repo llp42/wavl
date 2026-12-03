@@ -47,7 +47,8 @@ search from the root, needs parent pointers (notes §5.2).
 ### 7. Distinct keys only
 
 The paper assumes distinct keys (paper §2: "We shall assume that each item has a distinct key"). Inserting a node
-whose key is already in the tree leaves the tree unchanged and hands the node back. The paper's alternative, breaking
+whose key is already in the tree leaves the tree unchanged and hands the node back; `insert_or_get` hands back the node
+in the way too, which the search has reached by then, so it costs nothing. The paper's alternative, breaking
 ties by item identifier, is not offered. Decided 2026-11-28.
 
 ### 8. The balance bit is the rank parity, in a field of its own
@@ -70,8 +71,22 @@ with the tree's address instead of a fixed marker (notes §9.2). The paper has n
 ### 11. No locks: `Send` and `Sync` follow the nodes
 
 Nothing locks and nothing is atomic: `Send` and `Sync` are marker implementations, from `core`. A tree is `Send` when
-its nodes are, and `Sync` when they are both, since a shared tree is only read. An `Iter` is `Send` and `Sync` when
-the nodes are `Sync`; an `IterMut` is each when the payloads are; an `IterPtr` yields raw pointers and is neither. A
+its nodes are, and `Sync` when they are both, since a shared tree is only read. An `Iter` and a `Range` are `Send` and
+`Sync` when the nodes are `Sync`; an `IterMut` is each when the payloads are; an `IterPtr` and a `RangePtr` yield raw
+pointers and are neither. A
 node that is not `Sync` can be on several trees, inserted by pointer, and those trees can each move; the insertion
 contract forbids using them on two threads at once. The paper's safe-node and top-down
 rebalancing are made for concurrency, and decisions 4 and 6 leave them out (paper §4, §5; notes §8.1). Decided 2026-11-28.
+
+### 12. Queries by position: bounds, ranges and neighbors
+
+The paper searches for one key only (§2). `lower_bound` and `upper_bound` are that search, which ends below the last
+node it reached: that node or its neighbor is the answer, so a level costs what one of `get` does. `range` is two of
+them, one for each end of the range, so it is O(log n) to set up and a step of `iter` for each node after. A range
+whose start lies after its end is empty, where
+`BTreeMap::range` panics: a tree that may sit in a kernel has no use for a panic over a bound that came from outside.
+The iterator ends when its two ends meet, not after a count, since the count of a range is not known without walking
+it; a `Range` is no `ExactSizeIterator`. `next_ptr` and `prev_ptr` take a node by pointer, as `remove_node_ptr`
+does, and are `unsafe` for the same reason: the node must be on this tree, which nothing in a pointer tells. They
+climb as `iter` does, so a walk costs O(1) amortized a step. Rebalancing, and so the paper's bounds, are untouched.
+Decided 2026-12-03.

@@ -122,7 +122,7 @@ struct ReadmeExamples;
 
 pub use adapter::{Adapter, Payload};
 use adapter::{key_of, link_of, node_of, payload_of};
-pub use iter::{Iter, IterMut, IterPtr};
+pub use iter::{Iter, IterMut, IterPtr, Range, RangePtr};
 use raw::{LEFT, RIGHT};
 
 use core::borrow::Borrow;
@@ -131,6 +131,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::size_of;
+use core::ops::{Bound, RangeBounds};
 use core::ptr::NonNull;
 
 /// The field a node embeds to join one [`WavlTree`].
@@ -305,6 +306,72 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
     #[inline]
     pub fn last_ptr(&self) -> Option<NonNull<A::Node>> {
         self.end(RIGHT)
+    }
+
+    /// Returns the pointer the node after `node` in the order of the keys
+    /// was inserted with, or `None` when `node` has the greatest key, in
+    /// O(1) amortized and O(log n) at worst: each step of a walk costs what
+    /// one step of [`iter_ptr`](Self::iter_ptr) does.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, when the link of `node` is on no tree.
+    ///
+    /// # Safety
+    ///
+    /// `node` must point at a node that is on this tree, as for
+    /// [`remove_node_ptr`](Self::remove_node_ptr).  The nodes of the tree
+    /// must be live and their links unwritten by anything but the tree.
+    #[must_use]
+    #[inline]
+    pub unsafe fn next_ptr(
+        &self,
+        node: NonNull<A::Node>,
+    ) -> Option<NonNull<A::Node>> {
+        // SAFETY: the caller's.
+        unsafe { Self::neighbor(node, RIGHT) }
+    }
+
+    /// Returns the pointer the node before `node` in the order of the keys
+    /// was inserted with, or `None` when `node` has the least key, as
+    /// [`next_ptr`](Self::next_ptr) does for the node after.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, when the link of `node` is on no tree.
+    ///
+    /// # Safety
+    ///
+    /// As for [`next_ptr`](Self::next_ptr).
+    #[must_use]
+    #[inline]
+    pub unsafe fn prev_ptr(
+        &self,
+        node: NonNull<A::Node>,
+    ) -> Option<NonNull<A::Node>> {
+        // SAFETY: the caller's.
+        unsafe { Self::neighbor(node, LEFT) }
+    }
+
+    /// Returns the node next to `node` toward `side`, or `None`.
+    ///
+    /// # Safety
+    ///
+    /// As for [`next_ptr`](Self::next_ptr).
+    #[inline]
+    unsafe fn neighbor(
+        node: NonNull<A::Node>,
+        side: raw::Side,
+    ) -> Option<NonNull<A::Node>> {
+        // SAFETY: the caller's.
+        let link = unsafe { link_of::<A>(node) };
+        debug_assert!(
+            // SAFETY: as above.
+            unsafe { link.as_ref() }.is_linked(),
+            "wavl tree: the node is on no tree",
+        );
+        // SAFETY: as above; the node is on this tree.
+        unsafe { raw::neighbor(link, side).map(|x| node_of::<A>(x)) }
     }
 
     /// Returns the node at the end of the tree toward `side`.
@@ -491,6 +558,33 @@ where
             .map_err(|mut node| unsafe { node.as_mut() })
     }
 
+    /// Inserts `node` as [`insert`](Self::insert) does, and when a node with
+    /// an equal key is already on the tree, hands back both: `node`, and a
+    /// reference to the node in the way, in O(log n) like the insertion.
+    ///
+    /// # Errors
+    ///
+    /// Gives `(node, in_the_way)`, and leaves the tree as it was, when a
+    /// node with an equal key is already on the tree.
+    ///
+    /// # Panics
+    ///
+    /// As for [`insert`](Self::insert).
+    #[inline]
+    pub fn insert_or_get(
+        &mut self,
+        node: &'nodes mut A::Node,
+    ) -> Result<(), (&'nodes mut A::Node, &A::Node)> {
+        // SAFETY: as for `insert`.  The two nodes handed back differ, the
+        // one in the way is on the tree, and its reference lasts as long as
+        // the borrow of the tree.
+        unsafe { self.insert_or_get_ptr(NonNull::from(node)) }.map_err(
+            |(mut node, in_the_way)| unsafe {
+                (node.as_mut(), in_the_way.as_ref())
+            },
+        )
+    }
+
     /// Inserts the node at `node` in O(log n), with O(1) amortized
     /// rebalancing.
     ///
@@ -548,6 +642,36 @@ where
         &mut self,
         node: NonNull<A::Node>,
     ) -> Result<(), NonNull<A::Node>> {
+        // SAFETY: the caller keeps the insertion contract.
+        unsafe { self.insert_or_get_ptr(node) }.map_err(|(node, _)| node)
+    }
+
+    /// Inserts the node at `node` as [`insert_ptr`](Self::insert_ptr) does,
+    /// and when a node with an equal key is already on the tree, hands back
+    /// both: `node`, and the pointer the node in the way was inserted with,
+    /// in O(log n) like the insertion.
+    ///
+    /// # Errors
+    ///
+    /// Gives `(node, in_the_way)`, and leaves the tree as it was, when a
+    /// node with an equal key is already on the tree.
+    ///
+    /// # Panics
+    ///
+    /// As for [`insert_ptr`](Self::insert_ptr).
+    ///
+    /// # Safety
+    ///
+    /// As for [`insert_ptr`](Self::insert_ptr).
+    #[expect(
+        clippy::type_complexity,
+        reason = "the two pointers of a failed insertion, named in the docs"
+    )]
+    #[inline]
+    pub unsafe fn insert_or_get_ptr(
+        &mut self,
+        node: NonNull<A::Node>,
+    ) -> Result<(), (NonNull<A::Node>, NonNull<A::Node>)> {
         debug_assert!(node.is_aligned(), "wavl tree: the node is not aligned");
         // SAFETY: the caller keeps the insertion contract.
         let link = unsafe { link_of::<A>(node) };
@@ -577,7 +701,8 @@ where
                     x != link,
                     "wavl tree: the node is already on this tree",
                 );
-                return Err(node);
+                // SAFETY: as above.
+                return Err((node, unsafe { node_of::<A>(x) }));
             }
             // As in `find`: the side, and the child on it, are selected,
             // not branched on.
@@ -628,6 +753,156 @@ where
         Q: Ord + ?Sized,
     {
         self.find(key).is_some()
+    }
+
+    /// Returns the node with the least key that is not less than `key`, or
+    /// `None` when every key is less, in O(log n).
+    ///
+    /// # Panics
+    ///
+    /// When a comparison of keys panics, the tree is as it was.
+    #[must_use]
+    #[inline]
+    pub fn lower_bound<Q>(&self, key: &Q) -> Option<&A::Node>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: a node stays live while it is on the tree.
+        self.lower_bound_ptr(key)
+            .map(|node| unsafe { node.as_ref() })
+    }
+
+    /// Returns the pointer the node with the least key that is not less
+    /// than `key` was inserted with, or `None`, in O(log n), as
+    /// [`first_ptr`](Self::first_ptr) does.
+    #[must_use]
+    #[inline]
+    pub fn lower_bound_ptr<Q>(&self, key: &Q) -> Option<NonNull<A::Node>>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: the nodes of this tree are live.
+        self.seek(key, RIGHT, false)
+            .map(|link| unsafe { node_of::<A>(link) })
+    }
+
+    /// Returns the node with the least key that is greater than `key`, or
+    /// `None` when no key is, in O(log n).
+    ///
+    /// # Panics
+    ///
+    /// When a comparison of keys panics, the tree is as it was.
+    #[must_use]
+    #[inline]
+    pub fn upper_bound<Q>(&self, key: &Q) -> Option<&A::Node>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: a node stays live while it is on the tree.
+        self.upper_bound_ptr(key)
+            .map(|node| unsafe { node.as_ref() })
+    }
+
+    /// Returns the pointer the node with the least key that is greater than
+    /// `key` was inserted with, or `None`, in O(log n), as
+    /// [`first_ptr`](Self::first_ptr) does.
+    #[must_use]
+    #[inline]
+    pub fn upper_bound_ptr<Q>(&self, key: &Q) -> Option<NonNull<A::Node>>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: the nodes of this tree are live.
+        self.seek(key, RIGHT, true)
+            .map(|link| unsafe { node_of::<A>(link) })
+    }
+
+    /// Returns an iterator over the nodes whose keys lie in `range`, in the
+    /// order of their keys, in O(log n) to set up and O(1) amortized for
+    /// each node it yields.
+    ///
+    /// A range that holds no key is empty, and so is one whose start lies
+    /// after its end: unlike [`BTreeMap::range`], this does not panic.
+    ///
+    /// # Panics
+    ///
+    /// When a comparison of keys panics, the tree is as it was.
+    ///
+    /// ```
+    /// use wavl::{Link, WavlTree};
+    ///
+    /// struct Job { at: u32, link: Link }
+    /// wavl::adapter!(JobLink = Job { link, key at: u32 });
+    ///
+    /// let mut jobs = [5, 10, 15, 20].map(|at| Job { at, link: Link::new() });
+    /// let mut tree = WavlTree::<JobLink>::new();
+    /// for job in &mut jobs {
+    ///     assert!(tree.insert(job).is_ok());
+    /// }
+    /// let due: Vec<u32> = tree.range(8..=15).map(|job| job.at).collect();
+    /// assert_eq!(due, [10, 15]);
+    /// // The last one before 10, and the first from 10 on.
+    /// assert_eq!(tree.range(..10).next_back().map(|job| job.at), Some(5));
+    /// assert_eq!(tree.range(10..).next().map(|job| job.at), Some(10));
+    /// ```
+    ///
+    /// [`BTreeMap::range`]: https://doc.rust-lang.org/std/collections/struct.BTreeMap.html#method.range
+    #[must_use]
+    #[inline]
+    pub fn range<Q, R>(&self, range: R) -> Range<'_, A>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+        R: RangeBounds<Q>,
+    {
+        Range::new(self.range_ptr(range))
+    }
+
+    /// Returns an iterator over the pointers the nodes whose keys lie in
+    /// `range` were inserted with, as [`range`](Self::range) does for the
+    /// nodes.
+    #[must_use]
+    #[inline]
+    pub fn range_ptr<Q, R>(&self, range: R) -> RangePtr<'_, A>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+        R: RangeBounds<Q>,
+    {
+        let first = match range.start_bound() {
+            Bound::Included(key) => self.seek(key, RIGHT, false),
+            Bound::Excluded(key) => self.seek(key, RIGHT, true),
+            Bound::Unbounded => self.root.map(|root| {
+                // SAFETY: the nodes of this tree are live.
+                unsafe { raw::extreme(root, LEFT) }
+            }),
+        };
+        let last = match range.end_bound() {
+            Bound::Included(key) => self.seek(key, LEFT, false),
+            Bound::Excluded(key) => self.seek(key, LEFT, true),
+            Bound::Unbounded => self.root.map(|root| {
+                // SAFETY: as above.
+                unsafe { raw::extreme(root, RIGHT) }
+            }),
+        };
+        // The range is empty when a side has no node in it, and when the
+        // first node it reaches lies after the last: a start past the end,
+        // or two bounds with no key between them.
+        let ends = first.zip(last).filter(|&(first, last)| {
+            // SAFETY: the nodes of this tree are live.
+            let (first, last) = unsafe {
+                (
+                    key_of::<A>(node_of::<A>(first)).as_ref(),
+                    key_of::<A>(node_of::<A>(last)).as_ref(),
+                )
+            };
+            first.cmp(last) != Ordering::Greater
+        });
+        RangePtr::new(ends)
     }
 
     /// Unlinks the node whose key equals `key` and returns it, or `None`,
@@ -726,6 +1001,60 @@ where
             );
         }
         None
+    }
+
+    /// Returns the link of the node nearest to `key` toward `toward`: for
+    /// [`RIGHT`] the least key not less than `key`, or greater than it when
+    /// `strict`, and for [`LEFT`] the greatest key not greater than `key`,
+    /// or less than it when `strict`.
+    ///
+    /// The walk is that of `find`, which it leaves at the first equal key
+    /// unless `strict`, and which ends below the last node it reached, on
+    /// the side `key` lies on.  That node is the answer when `key` lies on
+    /// the far side of it from `toward`, and its neighbor toward `toward`
+    /// is when it lies on the near side: the walk keeps nothing but that
+    /// node and the side, so each level costs what one of `find` does.
+    fn seek<Q>(
+        &self,
+        key: &Q,
+        toward: raw::Side,
+        strict: bool,
+    ) -> Option<NonNull<Link>>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let mut place = None;
+        // Whether `key` lies to the right of `place`, where the walk went.
+        let mut right_of = false;
+        let mut at = self.root;
+        while let Some(x) = at {
+            // SAFETY: the nodes of this tree are live.
+            let (left, right) = unsafe { raw::children(x) };
+            // SAFETY: as above.
+            let other = unsafe { key_of::<A>(node_of::<A>(x)).as_ref() };
+            let order = key.cmp(other.borrow());
+            if order == Ordering::Equal && !strict {
+                return Some(x);
+            }
+            // An equal key, which is `strict`'s to skip, is skipped toward
+            // `toward`: to the right when that is [`RIGHT`].  A select, as
+            // in `find`.
+            right_of = if toward == RIGHT {
+                order != Ordering::Less
+            } else {
+                order == Ordering::Greater
+            };
+            place = Some(x);
+            at = core::hint::select_unpredictable(right_of, right, left);
+        }
+        let place = place?;
+        if right_of == (toward == LEFT) {
+            Some(place)
+        } else {
+            // SAFETY: `place` is a node of this tree.
+            unsafe { raw::neighbor(place, toward) }
+        }
     }
 }
 

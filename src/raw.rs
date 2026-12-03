@@ -623,6 +623,33 @@ pub unsafe fn step(x: Ptr, side: Side) -> Ptr {
     }
 }
 
+/// Returns the node next to `x` in symmetric order toward `side`, or
+/// `None` when `x` is the last one that way: [`step`] for a caller that
+/// does not know whether a node follows.
+///
+/// # Safety
+///
+/// `x` must be a node of a tree.
+#[inline]
+pub unsafe fn neighbor(x: Ptr, side: Side) -> Option<Ptr> {
+    // SAFETY: the caller's; every node reached is in the tree.
+    unsafe {
+        if let Some(c) = child(x, side) {
+            return Some(extreme(c, !side));
+        }
+        // The nearest ancestor that `x` lies on the other side of, or none
+        // when the climb reaches the root from that side.
+        let mut x = x;
+        loop {
+            let p = parent(x)?;
+            if side_of(p, x) != side {
+                return Some(p);
+            }
+            x = p;
+        }
+    }
+}
+
 /// Marks every link of the tree whose root is `root` as on no tree, in
 /// O(n), with no stack: it unlinks a leaf at a time.
 ///

@@ -172,6 +172,165 @@ unsafe impl<A: Adapter> Send for Iter<'_, A> where A::Node: Sync {}
 // SAFETY: as for `Send`: a `&Iter` gives no more than a clone of it.
 unsafe impl<A: Adapter> Sync for Iter<'_, A> where A::Node: Sync {}
 
+/// An iterator over the pointers the nodes in a range of keys of a
+/// [`WavlTree`](crate::WavlTree) were inserted with, in the order of their
+/// keys, from [`range_ptr`](crate::WavlTree::range_ptr).
+///
+/// Each step costs O(1) amortized and O(log n) at worst.  The number of
+/// nodes in the range is not known up front, so this is no
+/// [`ExactSizeIterator`].
+pub struct RangePtr<'tree, A: Adapter> {
+    /// The links of the first and of the last node left, which are the same
+    /// link when one node is left, `None` once every node was yielded.
+    ends: Option<(NonNull<Link>, NonNull<Link>)>,
+    nodes: PhantomData<&'tree A::Node>,
+}
+
+impl<A: Adapter> RangePtr<'_, A> {
+    /// Returns an iterator over the nodes from the first of `ends` to the
+    /// second, which are `None` when the range is empty.  The first must
+    /// not lie after the second.
+    pub(crate) const fn new(
+        ends: Option<(NonNull<Link>, NonNull<Link>)>,
+    ) -> Self {
+        Self {
+            ends,
+            nodes: PhantomData,
+        }
+    }
+
+    /// Yields the node at the front when `side` is [`RIGHT`], or at the
+    /// back when it is [`LEFT`], and moves that end one node toward `side`.
+    #[inline]
+    fn step(&mut self, side: raw::Side) -> Option<NonNull<A::Node>> {
+        let (front, back) = self.ends?;
+        let at = if side == RIGHT { front } else { back };
+        self.ends = if front == back {
+            None
+        } else {
+            // SAFETY: the tree is borrowed, so its nodes are live and in
+            // place, and the front lies before the back, so `at` has a node
+            // after it toward `side`: the other end, at the nearest.
+            let next = unsafe { raw::step(at, side) };
+            Some(if side == RIGHT {
+                (next, back)
+            } else {
+                (front, next)
+            })
+        };
+        // SAFETY: as above.
+        Some(unsafe { node_of::<A>(at) })
+    }
+}
+
+impl<A: Adapter> Iterator for RangePtr<'_, A> {
+    type Item = NonNull<A::Node>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.step(RIGHT)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.ends.is_some() {
+            (1, None)
+        } else {
+            (0, Some(0))
+        }
+    }
+}
+
+impl<A: Adapter> DoubleEndedIterator for RangePtr<'_, A> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.step(LEFT)
+    }
+}
+
+impl<A: Adapter> FusedIterator for RangePtr<'_, A> {}
+
+impl<A: Adapter> Clone for RangePtr<'_, A> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self::new(self.ends)
+    }
+}
+
+impl<A: Adapter> fmt::Debug for RangePtr<'_, A> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangePtr")
+            .field("ends", &self.ends)
+            .finish()
+    }
+}
+
+/// An iterator over the nodes in a range of keys of a
+/// [`WavlTree`](crate::WavlTree), in the order of their keys, from
+/// [`range`](crate::WavlTree::range).
+pub struct Range<'tree, A: Adapter> {
+    raw: RangePtr<'tree, A>,
+}
+
+impl<'tree, A: Adapter> Range<'tree, A> {
+    /// Returns an iterator over the nodes `raw` yields.
+    pub(crate) const fn new(raw: RangePtr<'tree, A>) -> Self {
+        Self { raw }
+    }
+}
+
+impl<'tree, A: Adapter> Iterator for Range<'tree, A> {
+    type Item = &'tree A::Node;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        // SAFETY: the tree is borrowed for `'tree`, so its nodes are live.
+        self.raw.next().map(|node| unsafe { node.as_ref() })
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.raw.size_hint()
+    }
+}
+
+impl<A: Adapter> DoubleEndedIterator for Range<'_, A> {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        // SAFETY: as for `next`.
+        self.raw.next_back().map(|node| unsafe { node.as_ref() })
+    }
+}
+
+impl<A: Adapter> FusedIterator for Range<'_, A> {}
+
+impl<A: Adapter> Clone for Range<'_, A> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self::new(self.raw.clone())
+    }
+}
+
+impl<A: Adapter> fmt::Debug for Range<'_, A> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Range").field(&self.raw).finish()
+    }
+}
+
+// SAFETY: as for `Iter`: a `Range` stands for the `&Node` of each node it
+// has yet to yield, and only reads links, which nothing writes while the
+// tree is borrowed.
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "a `RangePtr` is not `Send` because it yields raw pointers, \
+              and this yields references"
+)]
+unsafe impl<A: Adapter> Send for Range<'_, A> where A::Node: Sync {}
+// SAFETY: as for `Send`: a `&Range` gives no more than a clone of it.
+unsafe impl<A: Adapter> Sync for Range<'_, A> where A::Node: Sync {}
+
 /// An iterator over the payloads of the nodes of a
 /// [`WavlTree`](crate::WavlTree), in the order of their keys, from
 /// [`iter_mut`](crate::WavlTree::iter_mut).
