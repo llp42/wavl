@@ -315,7 +315,8 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
     ///
     /// # Panics
     ///
-    /// In debug builds, when the link of `node` is on no tree.
+    /// In debug builds, when the link of `node` is on no tree, or on
+    /// another one, as for [`remove_node_ptr`](Self::remove_node_ptr).
     ///
     /// # Safety
     ///
@@ -328,6 +329,11 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
         &self,
         node: NonNull<A::Node>,
     ) -> Option<NonNull<A::Node>> {
+        #[cfg(debug_assertions)]
+        // SAFETY: the caller's.
+        unsafe {
+            self.assert_the_node_is_on_this_tree(node);
+        }
         // SAFETY: the caller's.
         unsafe { Self::neighbor(node, RIGHT) }
     }
@@ -338,7 +344,7 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
     ///
     /// # Panics
     ///
-    /// In debug builds, when the link of `node` is on no tree.
+    /// As for [`next_ptr`](Self::next_ptr).
     ///
     /// # Safety
     ///
@@ -349,6 +355,11 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
         &self,
         node: NonNull<A::Node>,
     ) -> Option<NonNull<A::Node>> {
+        #[cfg(debug_assertions)]
+        // SAFETY: the caller's.
+        unsafe {
+            self.assert_the_node_is_on_this_tree(node);
+        }
         // SAFETY: the caller's.
         unsafe { Self::neighbor(node, LEFT) }
     }
@@ -365,11 +376,6 @@ impl<'nodes, A: Adapter> WavlTree<'nodes, A> {
     ) -> Option<NonNull<A::Node>> {
         // SAFETY: the caller's.
         let link = unsafe { link_of::<A>(node) };
-        debug_assert!(
-            // SAFETY: as above.
-            unsafe { link.as_ref() }.is_linked(),
-            "wavl tree: the node is on no tree",
-        );
         // SAFETY: as above; the node is on this tree.
         unsafe { raw::neighbor(link, side).map(|x| node_of::<A>(x)) }
     }
@@ -821,6 +827,61 @@ where
             .map(|link| unsafe { node_of::<A>(link) })
     }
 
+    /// Returns the node with the greatest key that is not greater than
+    /// `key`, or `None` when every key is greater, in O(log n): the search
+    /// from the right that [`lower_bound`](Self::lower_bound) makes from the
+    /// left, in one descent where `range(..=key).next_back()` makes two.
+    ///
+    /// # Panics
+    ///
+    /// When a comparison of keys panics, the tree is as it was.
+    ///
+    /// ```
+    /// # use wavl::{Link, WavlTree};
+    /// struct Region {
+    ///     start: u64,
+    ///     link: Link,
+    /// }
+    /// wavl::adapter!(RegionLink = Region { link, key start: u64 });
+    ///
+    /// let mut regions = [0x1000, 0x8000].map(|start| Region {
+    ///     start,
+    ///     link: Link::new(),
+    /// });
+    /// let mut tree = WavlTree::<RegionLink>::new();
+    /// for region in &mut regions {
+    ///     assert!(tree.insert(region).is_ok());
+    /// }
+    /// // The region that holds an address starts at or before it.
+    /// assert_eq!(tree.floor(&0x8a00).map(|r| r.start), Some(0x8000));
+    /// assert_eq!(tree.floor(&0x0fff).map(|r| r.start), None);
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn floor<Q>(&self, key: &Q) -> Option<&A::Node>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: a node stays live while it is on the tree.
+        self.floor_ptr(key).map(|node| unsafe { node.as_ref() })
+    }
+
+    /// Returns the pointer the node with the greatest key that is not
+    /// greater than `key` was inserted with, or `None`, in O(log n), as
+    /// [`first_ptr`](Self::first_ptr) does.
+    #[must_use]
+    #[inline]
+    pub fn floor_ptr<Q>(&self, key: &Q) -> Option<NonNull<A::Node>>
+    where
+        A::Key: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        // SAFETY: the nodes of this tree are live.
+        self.seek(key, LEFT, false)
+            .map(|link| unsafe { node_of::<A>(link) })
+    }
+
     /// Returns an iterator over the nodes whose keys lie in `range`, in the
     /// order of their keys, in O(log n) to set up and O(1) amortized for
     /// each node it yields.
@@ -1162,6 +1223,35 @@ fn overlaps(place: *const u8, len: usize, at: *const u8, size: usize) -> bool {
 }
 
 impl<A: Adapter> WavlTree<'_, A> {
+    /// Debug check for a call that takes a node by pointer and promises
+    /// that it is on this tree, as `remove_node_ptr` does: the link must
+    /// be on a tree, and walking up from it must end at this tree's root.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, when the link of `node` is on no tree, or on
+    /// another one.
+    ///
+    /// # Safety
+    ///
+    /// `node` must point at a live node, and the nodes up from it must be
+    /// live.
+    #[cfg(debug_assertions)]
+    unsafe fn assert_the_node_is_on_this_tree(&self, node: NonNull<A::Node>) {
+        // SAFETY: the caller's.
+        let link = unsafe { link_of::<A>(node) };
+        assert!(
+            // SAFETY: as above.
+            unsafe { link.as_ref() }.is_linked(),
+            "wavl tree: the node is on no tree",
+        );
+        assert!(
+            // SAFETY: as above.
+            unsafe { raw::root_of(link) } == self.root,
+            "wavl tree: the node is not on this tree",
+        );
+    }
+
     /// Debug check for a call that hands out a `&'nodes mut` to `node`:
     /// the head must lie outside the node, as `pop_first` promises ("a
     /// `&'nodes mut` ... the only way to the node for as long as it is
