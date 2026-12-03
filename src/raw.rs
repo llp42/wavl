@@ -92,6 +92,29 @@ unsafe fn climb(x: Ptr) -> Option<Ptr> {
     word
 }
 
+/// Returns both children of `x`, the left then the right, read at once, so
+/// that a caller who picks one after a comparison does not wait for the
+/// comparison to read it: the key may lie in another cache line than the
+/// links.  The left is read volatile, which keeps the two reads apart: left to
+/// itself, the compiler turns a pick of one of two reads into one read from a
+/// computed place, which waits for the comparison.
+///
+/// # Safety
+///
+/// `x` must be the link of a live node.
+#[inline]
+pub unsafe fn children(x: Ptr) -> (Option<Ptr>, Option<Ptr>) {
+    // SAFETY: the caller's; the word is a pointer or null, which is how an
+    // `Option<NonNull>` is laid out, read in place.
+    unsafe {
+        let link = x.as_ref();
+        let left = core::ptr::read_volatile(
+            link.children[0].as_ptr().cast::<*mut Link>(),
+        );
+        (NonNull::new(left), link.children[1].get())
+    }
+}
+
 /// Returns the child of `x` on `side`.
 ///
 /// # Safety
@@ -594,6 +617,33 @@ pub unsafe fn step(x: Ptr, side: Side) -> Ptr {
             let p = p.unwrap_unchecked();
             if side_of(p, x) != side {
                 return p;
+            }
+            x = p;
+        }
+    }
+}
+
+/// Returns the node next to `x` in symmetric order toward `side`, or
+/// `None` when `x` is the last one that way: [`step`] for a caller that
+/// does not know whether a node follows.
+///
+/// # Safety
+///
+/// `x` must be a node of a tree.
+#[inline]
+pub unsafe fn neighbor(x: Ptr, side: Side) -> Option<Ptr> {
+    // SAFETY: the caller's; every node reached is in the tree.
+    unsafe {
+        if let Some(c) = child(x, side) {
+            return Some(extreme(c, !side));
+        }
+        // The nearest ancestor that `x` lies on the other side of, or none
+        // when the climb reaches the root from that side.
+        let mut x = x;
+        loop {
+            let p = parent(x)?;
+            if side_of(p, x) != side {
+                return Some(p);
             }
             x = p;
         }

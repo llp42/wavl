@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::MutexGuard;
 use std::thread;
-use wavl::{Iter, IterMut, IterPtr, Link, WavlTree};
+use wavl::{Iter, IterMut, IterPtr, Link, Range, RangePtr, WavlTree};
 
 /// A node ordered by `key`, as `Send` and as `Sync` as its payload.
 struct Item<T> {
@@ -107,6 +107,21 @@ fn a_shared_walk_is_send_and_sync_when_the_nodes_are_sync() {
     assert_eq!(send_sync!(Iter<'static, ItemLink<Neither>>), (false, false));
 }
 
+/// A `Range` goes where an `Iter` does.
+#[test]
+fn a_shared_range_is_send_and_sync_when_the_nodes_are_sync() {
+    assert_eq!(send_sync!(Range<'static, ItemLink<Both>>), (true, true));
+    assert_eq!(
+        send_sync!(Range<'static, ItemLink<SendOnly>>),
+        (false, false)
+    );
+    assert_eq!(send_sync!(Range<'static, ItemLink<SyncOnly>>), (true, true));
+    assert_eq!(
+        send_sync!(Range<'static, ItemLink<Neither>>),
+        (false, false)
+    );
+}
+
 /// An `IterMut` goes where `&mut Payload` may, whatever the rest of the
 /// node is.
 #[test]
@@ -127,10 +142,14 @@ fn a_payload_walk_is_as_send_and_sync_as_the_payloads() {
     assert_eq!(send_sync!(IterMut<'static, LocalLink>), (true, true));
 }
 
-/// An `IterPtr` yields raw pointers, which are neither.
+/// An `IterPtr` and a `RangePtr` yield raw pointers, which are neither.
 #[test]
 fn a_pointer_walk_is_neither_send_nor_sync() {
     assert_eq!(send_sync!(IterPtr<'static, ItemLink<Both>>), (false, false));
+    assert_eq!(
+        send_sync!(RangePtr<'static, ItemLink<Both>>),
+        (false, false)
+    );
 }
 
 #[test]

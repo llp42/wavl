@@ -14,6 +14,9 @@ decision and the part of the paper behind it.
   head: the root and the number of nodes, so `len()` is O(1).
 - Distinct keys, as the paper assumes: `insert` hands back a node whose key is already in the tree. Lookups take a
   borrowed form of the key, as `BTreeMap`'s do.
+- Queries by position, as `BTreeMap` has them: `lower_bound`, `upper_bound`, `range` (O(log n) to set up, then a step
+  of `iter` a node; a start past the end is empty, not a panic), `next_ptr` and `prev_ptr` from a node known by
+  pointer, and `insert_or_get`, which hands back the node in the way as well as the one that did not fit.
 - `Link::is_linked()` in every build. A link of all zero bytes is unlinked, a lone root reads as linked, and a head
   of all zero bytes is an empty tree. Nothing points into a head, so it moves freely.
 - Nodes lent as `&'nodes mut Node` are handed back the same way when they leave, so the borrow checker keeps a linked

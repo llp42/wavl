@@ -16,17 +16,38 @@ const SECTION_2: &str = "If they are equal, we have found the desired item. \
 /// Each passage in double quotes that a comment of `src/lib.rs` cites as
 /// "(§2)", split where "..." leaves words out, is in the paper, but for its
 /// spacing and a final stop.
+///
+/// Miri skips it: the test compares text and runs no unsafe code, and Miri's
+/// Tree Borrows takes minutes over the 46 KiB of `src/lib.rs` that it reads,
+/// which is most of the 600 seconds that `limit.sh` gives a whole run.
 #[test]
+#[cfg_attr(miri, ignore = "compares text, and Tree Borrows is too slow at it")]
 fn passages_quoted_from_section_2_are_the_papers_words() {
     // Stepwise collects, a character-by-character join and the scan below:
     // a fused chain over the source, a slice-by-slice copy out of it and
     // the standard searchers on text this size grow without end under
     // Miri's Tree Borrows, which costs the standard library nothing here.
+    //
+    // Only the runs of comment lines that cite "(§2)" are scanned: a
+    // passage is quoted in the run that cites it, and the rest of the
+    // comments is most of the text, which the scan below pays for byte by
+    // byte under Miri.
     let lines: Vec<&str> = include_str!("../src/lib.rs").lines().collect();
-    let kept: Vec<&str> = lines
-        .iter()
-        .filter_map(|line| line.trim_start().strip_prefix("//"))
-        .collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    let mut cites = false;
+    for line in lines.iter().copied().chain([""]) {
+        if let Some(text) = line.trim_start().strip_prefix("//") {
+            cites |= text.contains("(§2)");
+            run.push(text);
+        } else {
+            if cites {
+                kept.extend(run.iter().copied());
+            }
+            run.clear();
+            cites = false;
+        }
+    }
     let mut words: Vec<&str> = Vec::new();
     for line in kept {
         words.extend(line.trim_start_matches('/').split_whitespace());
