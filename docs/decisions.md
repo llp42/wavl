@@ -80,13 +80,13 @@ rebalancing are made for concurrency, and decisions 4 and 6 leave them out (pape
 
 ### 12. Queries by position: bounds, ranges and neighbors
 
-The paper searches for one key only (§2). `lower_bound` and `upper_bound` are that search, which ends below the last
-node it reached: that node or its neighbor is the answer, so a level costs what one of `get` does. `range` is two of
-them, one for each end of the range, so it is O(log n) to set up and a step of `iter` for each node after. A range
-whose start lies after its end is empty, where
-`BTreeMap::range` panics: a tree that may sit in a kernel has no use for a panic over a bound that came from outside.
-The iterator ends when its two ends meet, not after a count, since the count of a range is not known without walking
-it; a `Range` is no `ExactSizeIterator`. `next_ptr` and `prev_ptr` take a node by pointer, as `remove_node_ptr`
-does, and are `unsafe` for the same reason: the node must be on this tree, which nothing in a pointer tells. They
-climb as `iter` does, so a walk costs O(1) amortized a step. Rebalancing, and so the paper's bounds, are untouched.
-Decided 2026-12-03.
+The paper searches for one key only (§2). `lower_bound`, `upper_bound` and `floor` (the greatest key not above the one
+given) are that search, which ends below the last node it reached: that node or its neighbor is the answer, so a level
+costs what one of `get` does. `range` is two of them, one for each end of the range, so it is O(log n) to set up and a
+step of `iter` for each node after. A range whose start lies after its end is empty, where `BTreeMap::range` panics: a
+tree that may sit in a kernel has no use for a panic over a bound that came from outside. The iterator ends when its two
+ends meet, not after a count, since the count of a range is not known without walking it; a `Range` is no
+`ExactSizeIterator`. `next_ptr` and `prev_ptr` take a node by pointer, as `remove_node_ptr` does, and are `unsafe` for
+the same reason: the node must be on this tree, which nothing in a pointer tells; debug builds check it as
+`remove_node_ptr` does, by walking up to the root. They climb as `iter` does, so a walk costs O(1) amortized a step.
+Rebalancing, and so the paper's bounds, are untouched. Decided 2026-12-03; `floor` added the same day.

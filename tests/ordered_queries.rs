@@ -86,8 +86,10 @@ fn bounds_agree_with_a_btreeset() {
         for probe in 0..=2 * N + 1 {
             let lower = set.range(probe..).next().copied();
             let upper = set.range((Excluded(probe), Unbounded)).next().copied();
+            let floor = set.range(..=probe).next_back().copied();
             assert_eq!(tree.lower_bound(&probe).map(|n| n.key), lower);
             assert_eq!(tree.upper_bound(&probe).map(|n| n.key), upper);
+            assert_eq!(tree.floor(&probe).map(|n| n.key), floor);
             // The pointers are the ones the references stand for.
             assert_eq!(
                 tree.lower_bound_ptr(&probe),
@@ -96,6 +98,10 @@ fn bounds_agree_with_a_btreeset() {
             assert_eq!(
                 tree.upper_bound_ptr(&probe),
                 tree.upper_bound(&probe).map(NonNull::from)
+            );
+            assert_eq!(
+                tree.floor_ptr(&probe),
+                tree.floor(&probe).map(NonNull::from)
             );
         }
     }
@@ -106,6 +112,7 @@ fn bounds_of_an_empty_tree_are_none() {
     let tree = WavlTree::<ItemLink>::new();
     assert!(tree.lower_bound(&5).is_none());
     assert!(tree.upper_bound(&5).is_none());
+    assert!(tree.floor(&5).is_none());
     assert!(tree.range::<u32, _>(..).next().is_none());
     assert!(tree.range_ptr::<u32, _>(3..9).next_back().is_none());
 }
@@ -238,6 +245,9 @@ fn a_range_borrows_its_bounds_as_the_key_does() {
         Some("charlie")
     );
     assert_eq!(tree.upper_bound("echo").map(|w| w.text.as_str()), None);
+    assert_eq!(tree.floor("c").map(|w| w.text.as_str()), Some("bravo"));
+    assert_eq!(tree.floor("alpha").map(|w| w.text.as_str()), Some("alpha"));
+    assert!(tree.floor("a").is_none());
 }
 
 #[test]
@@ -275,6 +285,29 @@ fn the_neighbor_of_a_node_on_no_tree_panics() {
     let mut loose = items(&[2]);
     let stray = NonNull::from(&mut loose[0]);
     let _ = unsafe { tree.next_ptr(stray) };
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "wavl tree: the node is not on this tree")]
+fn the_neighbor_of_a_node_on_another_tree_panics() {
+    let mut nodes = items(&[1, 2]);
+    let tree = filled(&mut nodes);
+    let mut others = items(&[3, 4]);
+    let other = filled(&mut others);
+    let stray = other.first_ptr().unwrap();
+    let _ = unsafe { tree.prev_ptr(stray) };
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "wavl tree: the node is not on this tree")]
+fn the_neighbor_of_a_node_asked_of_an_empty_tree_panics() {
+    let empty = WavlTree::<ItemLink>::new();
+    let mut others = items(&[3, 4]);
+    let other = filled(&mut others);
+    let stray = other.first_ptr().unwrap();
+    let _ = unsafe { empty.next_ptr(stray) };
 }
 
 #[test]
@@ -423,6 +456,8 @@ fn a_panicking_comparison_leaves_the_tree_as_it_was() {
             tree.upper_bound(&Wild(5)).map(|_| ())
         }))
         .is_err(),
+        catch_unwind(AssertUnwindSafe(|| tree.floor(&Wild(5)).map(|_| ())))
+            .is_err(),
         catch_unwind(AssertUnwindSafe(|| {
             tree.range::<Wild, _>(Wild(3)..Wild(9)).count()
         }))
@@ -433,7 +468,7 @@ fn a_panicking_comparison_leaves_the_tree_as_it_was() {
         .is_err(),
     ];
     BOMB.store(false, Relaxed);
-    assert_eq!(hits, [true; 4]);
+    assert_eq!(hits, [true; 5]);
     assert_eq!(tree.len(), 16);
     assert!(!extra.link.is_linked());
     let order: Vec<u32> = tree.iter().map(|n| n.key.0).collect();
