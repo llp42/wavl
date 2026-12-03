@@ -56,7 +56,151 @@ pub unsafe trait Adapter: Sealed {
 /// # Safety
 ///
 /// Only [`adapter!`](crate::adapter!) implements it.  `PAYLOAD_OFFSET` is
-/// the offset of an aligned `Payload` field in every `Node`.
+/// the offset of an aligned `Payload` field in every `Node`.  The rules of
+/// `__adapter!` check what they paste into an impl
+/// header, even called directly: a brace group among an adapter's bounds
+/// must not forge the offset, however the rest of the paste is shaped, nor
+/// a macro that the bounds define take the real body away.  A call with
+/// plain bounds is the control, which compiles and lends the payload:
+///
+/// ```
+/// use wavl::{Link, WavlTree};
+///
+/// struct Node {
+///     link: Link,
+///     key: u64,
+///     hits: u32,
+/// }
+///
+/// wavl::adapter!(NodeLink = Node { link, key key: u64 });
+///
+/// wavl::__adapter!(@payload NodeLink [] [] [] Node, [hits: u32]);
+///
+/// let mut node = Node { link: Link::new(), key: 1, hits: 7 };
+/// let mut tree = WavlTree::<NodeLink>::new();
+/// assert!(tree.insert(&mut node).is_ok());
+/// assert_eq!(tree.first_mut().copied(), Some(7));
+/// ```
+///
+/// The same call, with each of three forgeries among its bounds, fails to
+/// compile:
+///
+/// ```compile_fail
+/// use wavl::{Link, WavlTree};
+///
+/// struct Node {
+///     link: Link,
+///     key: u64,
+///     hits: u64,
+/// }
+///
+/// wavl::adapter!(NodeLink = Node { link, key key: u64 });
+///
+/// trait Sink {
+///     type Payload;
+///     const PAYLOAD_OFFSET: usize;
+/// }
+///
+/// wavl::__adapter!(@payload NodeLink [] [] [
+///     { type Payload = u64; const PAYLOAD_OFFSET: usize = 4096; }
+///     impl Sink for NodeLink
+/// ] Node, [hits: u64]);
+///
+/// let mut node = Node { link: Link::new(), key: 1, hits: 0 };
+/// let mut tree = WavlTree::<NodeLink>::new();
+/// assert!(tree.insert(&mut node).is_ok());
+/// let _outside: &mut u64 = tree.first_mut().expect("a node");
+/// ```
+///
+/// ```compile_fail
+/// use wavl::{Link, WavlTree};
+///
+/// struct Node {
+///     link: Link,
+///     key: u64,
+///     hits: u64,
+/// }
+///
+/// wavl::adapter!(NodeLink = Node { link, key key: u64 });
+///
+/// trait Sink {
+///     type Payload;
+///     const PAYLOAD_OFFSET: usize;
+/// }
+///
+/// wavl::__adapter!(@payload NodeLink [] [] [
+///     { type Payload = u64; const PAYLOAD_OFFSET: usize = 4096; }
+///     impl Sink for NodeLink where (): Sized
+/// ] Node, [hits: u64]);
+///
+/// let mut node = Node { link: Link::new(), key: 1, hits: 0 };
+/// let mut tree = WavlTree::<NodeLink>::new();
+/// assert!(tree.insert(&mut node).is_ok());
+/// let _outside: &mut u64 = tree.first_mut().expect("a node");
+/// ```
+///
+/// ```compile_fail
+/// use wavl::{Link, WavlTree};
+///
+/// struct Node {
+///     link: Link,
+///     key: u64,
+///     hits: u64,
+/// }
+///
+/// wavl::adapter!(NodeLink = Node { link, key key: u64 });
+///
+/// trait Sink {
+///     type Payload;
+///     const PAYLOAD_OFFSET: usize;
+/// }
+///
+/// macro_rules! swallow {
+///     ($($tokens:tt)*) => {};
+/// }
+/// macro_rules! forge {
+///     () => {};
+/// }
+///
+/// wavl::__adapter!(@payload NodeLink [] [] [
+///     { forge!{} }
+///     macro_rules! forge {
+///         () => {
+///             type Payload = u64;
+///             const PAYLOAD_OFFSET: usize = 4096;
+///         };
+///     }
+///     swallow!
+/// ] Node, [hits: u64]);
+///
+/// let mut node = Node { link: Link::new(), key: 1, hits: 0 };
+/// let mut tree = WavlTree::<NodeLink>::new();
+/// assert!(tree.insert(&mut node).is_ok());
+/// let _outside: &mut u64 = tree.first_mut().expect("a node");
+/// ```
+///
+/// The call must also name the adapter's own node type, which the payload's
+/// place is checked against:
+///
+/// ```compile_fail,E0308
+/// use wavl::Link;
+///
+/// struct Node {
+///     link: Link,
+///     key: u64,
+///     hits: u32,
+/// }
+///
+/// struct Other {
+///     link: Link,
+///     key: u64,
+///     hits: u32,
+/// }
+///
+/// wavl::adapter!(NodeLink = Node { link, key key: u64 });
+///
+/// wavl::__adapter!(@payload NodeLink [] [] [] Other, [hits: u32]);
+/// ```
 pub unsafe trait Payload: Adapter {
     /// The part of a node a tree lends mutably.
     type Payload;
@@ -95,9 +239,13 @@ where
 }
 
 /// Returns whether `size_a` bytes at `a` and `size_b` bytes at `b` lie
-/// apart.
+/// apart.  A zero-sized place has no bytes, so it lies apart from every
+/// other, as the debug `overlaps` of a query and a node has it.
 const fn apart(a: usize, size_a: usize, b: usize, size_b: usize) -> bool {
-    a.saturating_add(size_a) <= b || b.saturating_add(size_b) <= a
+    size_a == 0
+        || size_b == 0
+        || a.saturating_add(size_a) <= b
+        || b.saturating_add(size_b) <= a
 }
 
 /// Checks, in a constant, that the key of `A`'s nodes lies apart from
@@ -369,6 +517,21 @@ where
 /// ```
 ///
 /// ```compile_fail,E0080
+/// use wavl::Link;
+///
+/// struct Timer {
+///     link: Link,
+///     deadline: u64,
+/// }
+///
+/// struct Entry {
+///     timer: Timer,
+/// }
+///
+/// wavl::adapter!(EntryLink = Entry { timer.link, key timer.deadline: u64, mut timer: Timer });
+/// ```
+///
+/// ```compile_fail,E0080
 /// use wavl::{Link, WavlTree};
 ///
 /// struct Timer {
@@ -450,6 +613,35 @@ where
 /// wavl::adapter!(TimerLink = Timer { link, key deadline: u64 });
 /// ```
 ///
+/// ```compile_fail,E0308
+/// use wavl::Link;
+///
+/// #[repr(C)]
+/// struct Timer {
+///     link: Box<Link>,
+///     padding: [u64; 3],
+///     deadline: u64,
+/// }
+///
+/// wavl::adapter!(TimerLink = Timer { link, key deadline: u64 });
+/// ```
+///
+/// ```compile_fail,E0308
+/// use wavl::Link;
+///
+/// struct Info {
+///     fired: u32,
+/// }
+///
+/// struct Timer {
+///     deadline: u64,
+///     link: Link,
+///     info: Box<Info>,
+/// }
+///
+/// wavl::adapter!(TimerLink = Timer { link, key deadline: u64, mut info: Info });
+/// ```
+///
 /// A packed node, whose link could be unaligned, fails to compile too:
 ///
 /// ```compile_fail,E0080
@@ -463,6 +655,45 @@ where
 /// }
 ///
 /// wavl::adapter!(TimerLink = Timer { link, key deadline: u64 });
+/// ```
+///
+/// A key or a payload reached through a union field fails to compile too:
+/// the union's other fields could leave the bytes at that place invalid for
+/// the type, which a `&mut` payload would then lend:
+///
+/// ```compile_fail,E0133
+/// use wavl::Link;
+///
+/// #[derive(Clone, Copy)]
+/// union Bits {
+///     wide: u64,
+///     narrow: u8,
+/// }
+///
+/// struct Timer {
+///     link: Link,
+///     bits: Bits,
+/// }
+///
+/// wavl::adapter!(TimerLink = Timer { link, key bits.wide: u64 });
+/// ```
+///
+/// ```compile_fail,E0133
+/// use wavl::Link;
+///
+/// #[derive(Clone, Copy)]
+/// union Flag {
+///     on: bool,
+///     byte: u8,
+/// }
+///
+/// struct Timer {
+///     link: Link,
+///     deadline: u64,
+///     flag: Flag,
+/// }
+///
+/// wavl::adapter!(TimerLink = Timer { link, key deadline: u64, mut flag.on: bool });
 /// ```
 #[macro_export]
 macro_rules! adapter {
@@ -489,6 +720,10 @@ macro_rules! __adapter {
     };
     (@params $head:tt [$($decl:tt)*] [$($arg:tt)*] > $($rest:tt)*) => {
         $crate::__adapter!(@define $head [$($decl)*] [$($arg)*] $($rest)*);
+    };
+    // `>` that touches the `=` after it is the one token `>=`.
+    (@params $head:tt [$($decl:tt)*] [$($arg:tt)*] >= $($rest:tt)*) => {
+        $crate::__adapter!(@define $head [$($decl)*] [$($arg)*] = $($rest)*);
     };
     (@params $head:tt [$($decl:tt)*] [$($arg:tt)*] , $($rest:tt)*) => {
         $crate::__adapter!(@params $head [$($decl)*] [$($arg)*] $($rest)*);
@@ -518,6 +753,27 @@ macro_rules! __adapter {
         $crate::__adapter!(
             @params $head [$($decl)* const $const: $ty,] [$($arg)* $const,]
                 > $($rest)*
+        );
+    };
+    // A `ty` fragment cannot precede `>=`, so a const parameter's type that
+    // is followed by one is read as a path of identifiers: the types a
+    // const parameter may have are a primitive's name, or a path to one.
+    (
+        @params $head:tt [$($decl:tt)*] [$($arg:tt)*]
+            const $const:ident : $($ty:ident)::+ >= $($rest:tt)*
+    ) => {
+        $crate::__adapter!(
+            @params $head [$($decl)* const $const: $($ty)::+,] [$($arg)* $const,]
+                >= $($rest)*
+        );
+    };
+    (
+        @params $head:tt [$($decl:tt)*] [$($arg:tt)*]
+            const $const:ident : :: $($ty:ident)::+ >= $($rest:tt)*
+    ) => {
+        $crate::__adapter!(
+            @params $head [$($decl)* const $const: ::$($ty)::+,] [$($arg)* $const,]
+                >= $($rest)*
         );
     };
     (
@@ -553,12 +809,6 @@ macro_rules! __adapter {
             $crate::__private::PhantomData<fn() -> $node>,
         )
         $(where $($bound)+)?;
-
-        // These rules can be called directly, so each checks what it pastes
-        // into an impl header on an item that ends at it first: anything
-        // that does not fit there fails to parse, rather than closing the
-        // header and taking the place of its body.
-        $crate::__adapter!(@headers $name [$($decl)*] [$($arg)*] [$($($bound)+)?]);
 
         // A lifetime parameter shows twice in this header, without an
         // `allow` that a caller's `forbid` would overrule.
@@ -675,14 +925,19 @@ macro_rules! __adapter {
                 [$($($payload).+ : $payload_ty)?]
         );
     };
+    // The struct is declared in a block of its own, so that two adapters of
+    // a module do not meet, under the reserved prefix.  No lint of a
+    // caller's `forbid` sees it (a macro of another crate expands it), and
+    // `tests/forbid.rs` fails if one starts to.
     (
-        @headers $name:ident [$($decl:tt)*] [$($arg:tt)*] [$($bound:tt)*]
+        @bounds $name:ident [$($decl:tt)*] [$($arg:tt)*] [$($bound:tt)*]
     ) => {
         const _: () = {
-            struct __WavlHeaders<$($decl)*>(
+            struct __wavl_bounds<$($decl)*>(
                 $crate::__private::PhantomData<fn() -> $name<$($arg)*>>,
             )
             where
+                $name<$($arg)*>: $crate::__private::Sized,
                 $($bound)*;
         };
     };
@@ -705,17 +960,23 @@ macro_rules! __adapter {
         @payload $name:ident [$($decl:tt)*] [$($arg:tt)*] [$($bound:tt)*]
             $node:ty, [$($payload:ident).+ : $payload_ty:ty]
     ) => {
-        $crate::__adapter!(@headers $name [$($decl)*] [$($arg)*] [$($bound)*]);
+        // The rules can be called directly, so the bounds are checked first,
+        // on an item that ends at them: a brace group among them fails to
+        // parse there, and a `;` ends the item and leaves the impl below a
+        // header it cannot parse.  Whatever passes is a plain list of
+        // bounds, which cannot close the header below and take the place
+        // of its body, however its macros are defined.
+        $crate::__adapter!(@bounds $name [$($decl)*] [$($arg)*] [$($bound)*]);
 
-        // SAFETY: `PAYLOAD_OFFSET` is the offset of the field of the
-        // adapter's node, which the raw place proves is a `$payload_ty` and
-        // the assertion proves is aligned; the tree checks that it lies
-        // apart from the link and the key.
         unsafe impl<$($decl)*> $crate::Payload for $name<$($arg)*>
         where
             $name<$($arg)*>: $crate::__private::Sized,
             $($bound)*
         {
+            // SAFETY: `PAYLOAD_OFFSET` is the offset of the field of the
+            // adapter's node, which the raw place proves is a `$payload_ty`
+            // and the assertion proves is aligned; the tree checks that it
+            // lies apart from the link and the key.
             type Payload = $payload_ty;
 
             // As for the link, `$payload_ty` is pasted once, above, and

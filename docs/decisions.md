@@ -26,8 +26,10 @@ Rotate, which always demotes z twice when v is a 2-child, is not followed (notes
 
 ### 4. No variants
 
-No top-down, safe-node or promotion rebalancing, which lose the two-rotation worst case or the height bound of
-Theorem 4.3 (paper §5, §7; notes §7, §8.1).
+No top-down rebalancing, which loses the two-rotation worst case and the height bound of Theorem 4.3 (paper §5), and no
+rebalancing with promotion, which loses Theorem 4.3 (paper §7; notes §7, §8.1). The safe-node variant (paper §4) keeps
+the bounds but starts from a search from the root, which removing a node by reference does not make (decision 6; notes
+§5.2, §8.1).
 
 ## Left open by the paper, decided here
 
@@ -71,5 +73,5 @@ Nothing locks and nothing is atomic: `Send` and `Sync` are marker implementation
 its nodes are, and `Sync` when they are both, since a shared tree is only read. An `Iter` is `Send` and `Sync` when
 the nodes are `Sync`; an `IterMut` is each when the payloads are; an `IterPtr` yields raw pointers and is neither. A
 node that is not `Sync` can be on several trees, inserted by pointer, and those trees can each move; the insertion
-contract forbids using them on two threads at once. The paper takes up concurrency only for its safe-node and
-top-down rebalancing, which decision 4 leaves out (paper §4, §5; notes §8.1). Decided 2026-11-28.
+contract forbids using them on two threads at once. The paper's safe-node and top-down
+rebalancing are made for concurrency, and decisions 4 and 6 leave them out (paper §4, §5; notes §8.1). Decided 2026-11-28.

@@ -178,15 +178,43 @@ unsafe impl<A: Adapter> Sync for Iter<'_, A> where A::Node: Sync {}
 pub struct IterMut<'tree, A: Payload> {
     raw: IterPtr<'tree, A>,
     payloads: PhantomData<&'tree mut A::Payload>,
+    /// The bytes of the tree's head, which no payload lent may cover.
+    #[cfg(debug_assertions)]
+    head: (*const u8, usize),
 }
 
 impl<'tree, A: Payload> IterMut<'tree, A> {
-    /// Returns an iterator over the payloads of the nodes `raw` yields.
-    pub(crate) const fn new(raw: IterPtr<'tree, A>) -> Self {
+    /// Returns an iterator over the payloads of the nodes `raw` yields,
+    /// of the tree whose head is the `size` bytes at `head`.
+    pub(crate) const fn new(
+        raw: IterPtr<'tree, A>,
+        #[cfg(debug_assertions)] head: (*const u8, usize),
+    ) -> Self {
         Self {
             raw,
             payloads: PhantomData,
+            #[cfg(debug_assertions)]
+            head,
         }
+    }
+
+    /// Debug check for a payload about to be lent: the head must lie
+    /// outside it, as for [`first_mut`](crate::WavlTree::first_mut).
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, when the head lies inside the payload.
+    #[cfg(debug_assertions)]
+    fn assert_the_head_is_outside(&self, payload: NonNull<A::Payload>) {
+        assert!(
+            !super::overlaps(
+                self.head.0,
+                self.head.1,
+                payload.as_ptr().cast::<u8>(),
+                size_of::<A::Payload>(),
+            ),
+            "wavl tree: the head is inside the payload it lends",
+        );
     }
 }
 
@@ -195,12 +223,15 @@ impl<'tree, A: Payload> Iterator for IterMut<'tree, A> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
+        let node = self.raw.next()?;
         // SAFETY: the tree is borrowed mutably for `'tree`, so its nodes are
         // live, each node is yielded once, and its payload lies apart from
         // the links and keys the walk reads.
-        self.raw
-            .next()
-            .map(|node| unsafe { payload_of::<A>(node).as_mut() })
+        let mut payload = unsafe { payload_of::<A>(node) };
+        #[cfg(debug_assertions)]
+        self.assert_the_head_is_outside(payload);
+        // SAFETY: as above.
+        Some(unsafe { payload.as_mut() })
     }
 
     #[inline]
@@ -212,10 +243,13 @@ impl<'tree, A: Payload> Iterator for IterMut<'tree, A> {
 impl<A: Payload> DoubleEndedIterator for IterMut<'_, A> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
+        let node = self.raw.next_back()?;
         // SAFETY: as for `next`.
-        self.raw
-            .next_back()
-            .map(|node| unsafe { payload_of::<A>(node).as_mut() })
+        let mut payload = unsafe { payload_of::<A>(node) };
+        #[cfg(debug_assertions)]
+        self.assert_the_head_is_outside(payload);
+        // SAFETY: as above.
+        Some(unsafe { payload.as_mut() })
     }
 }
 

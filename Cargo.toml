@@ -1,6 +1,6 @@
 [package]
 name = "wavl"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Leonardo Lopes Pereira <leonardolopespereira@outlook.com>"]
@@ -10,7 +10,7 @@ repository = "https://github.com/llp42/wavl"
 readme = "README.md"
 keywords = ["intrusive", "tree", "wavl", "avl", "no-std"]
 categories = ["data-structures", "no-std", "no-std::no-alloc", "embedded"]
-include = ["/src", "/tests", "!/tests/limits.rs", "/README.md", "/LICENSE"]
+include = ["/src", "/tests", "!/tests/limits.rs", "!/tests/decisions.rs", "!/tests/ci_claims.rs", "!/tests/quotes_raw.rs", "/README.md", "/LICENSE"]
 
 [workspace]
 

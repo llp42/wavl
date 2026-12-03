@@ -19,8 +19,10 @@ import yaml
 
 GITHUB = pathlib.Path(__file__).resolve().parent
 ROOT = GITHUB.parent
-# A Miri run of the tests, with any toolchain; a build with --no-run needs no limit.
-MIRI_TESTS = re.compile(r"\bcargo\s+(\+\S+\s+)?miri\s+test\b")
+# A Miri run of the tests, with any toolchain or global flag; a build with --no-run needs no limit.
+MIRI_TESTS = re.compile(r"\bcargo\b(\s+\S+)*?\s+miri\s+test\b")
+# What a limited run looks like: limit.sh runs the cargo that runs Miri.
+LIMITED = re.compile(r"\.github/limit\.sh\s+cargo\b")
 
 
 def check_workflows() -> list[str]:
@@ -31,10 +33,44 @@ def check_workflows() -> list[str]:
             if "timeout-minutes" not in job:
                 problems.append(f"{where} has no timeout-minutes")
             for step in job.get("steps", []):
-                for line in step.get("run", "").splitlines():
-                    if MIRI_TESTS.search(line) and "--no-run" not in line and ".github/limit.sh" not in line:
-                        problems.append(f"{where} runs Miri without .github/limit.sh: {line.strip()}")
+                for command in unlimited_miri(step.get("run", "")):
+                    problems.append(f"{where} runs Miri without .github/limit.sh: {command}")
     return problems
+
+
+def unlimited_miri(script: str) -> list[str]:
+    """Returns the commands of a `run:` script that run Miri's tests outside .github/limit.sh.
+
+    A command goes on over a backslash and a newline, and a trailing comment is not part of it.
+    """
+    found = []
+    for line in re.sub(r"\\\n\s*", " ", script).splitlines():
+        line = re.sub(r"\s#.*$", "", line)
+        # `a && b`, `a || b` and `a; b` are commands of their own.
+        for command in re.split(r"&&|\|\||;", line):
+            if MIRI_TESTS.search(command) and "--no-run" not in command and not LIMITED.search(command):
+                found.append(command.strip())
+    return found
+
+
+def check_miri_pattern() -> list[str]:
+    """Feeds unlimited_miri the ways a Miri run slips past a per-line search, and the limited runs it must pass."""
+    limited = ".github/limit.sh cargo miri test --locked $ARGS"
+    cases = [
+        (limited, False, "flags a limited run"),
+        ('MIRIFLAGS="$FLAGS" ' + limited, False, "flags a limited run with an environment"),
+        ("cargo miri test --locked --no-run", False, "flags a build with --no-run"),
+        ("cargo miri test --locked $ARGS", True, "passes an unlimited run"),
+        ("cargo miri \\\n  test --locked $ARGS", True, "passes a run that continues on the next line"),
+        ("cargo --locked miri test $ARGS", True, "passes a run with a global flag before miri"),
+        ("cargo +nightly miri test $ARGS", True, "passes a run with a toolchain"),
+        ("cargo miri test $ARGS # .github/limit.sh", True, "passes a run that names limit.sh in a comment"),
+        (".github/limit.sh true; cargo miri test $ARGS", True, "passes a run after a limited command"),
+        ("cargo miri test --locked && cargo miri test --no-run", True, "lets a --no-run build exempt a run before it"),
+        ("cargo miri test --locked --no-run; cargo miri test --locked $ARGS", True, "lets a --no-run build exempt a run after it"),
+        (".github/limit.sh cargo miri test --locked; cargo miri test --locked $ARGS", True, "lets a limited run exempt a run after it"),
+    ]
+    return [f"unlimited_miri {what}" for script, want, what in cases if bool(unlimited_miri(script)) != want]
 
 
 def coverage(regions: list[tuple[str, int]]) -> int:
@@ -63,7 +99,7 @@ def check_coverage_script() -> list[str]:
 
 
 def main() -> int:
-    problems = check_workflows() + check_coverage_script()
+    problems = check_workflows() + check_miri_pattern() + check_coverage_script()
     for problem in problems:
         print(f"::error::{problem}")
     return 1 if problems else 0

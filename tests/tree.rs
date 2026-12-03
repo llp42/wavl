@@ -6,7 +6,7 @@
 use std::cmp::Ordering;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use wavl::{Link, WavlTree};
 
 /// A node ordered by `key`, with a payload.
@@ -56,7 +56,10 @@ fn an_empty_tree_holds_nothing() {
     assert!(tree.get_mut(&1).is_none());
     assert_eq!(tree.iter().len(), 0);
     assert!(tree.iter().next().is_none() && tree.iter().next_back().is_none());
-    assert!(tree.iter_mut().next().is_none());
+    assert!(
+        tree.iter_mut().next().is_none()
+            && tree.iter_mut().next_back().is_none()
+    );
     assert_eq!(tree.iter_ptr().size_hint(), (0, Some(0)));
     tree.clear();
     assert!(Tree::default().is_empty());
@@ -490,6 +493,64 @@ fn an_order_that_is_no_order_gives_answers_but_stays_sound() {
     assert!(nodes.iter().all(|node| !node.link.is_linked()));
 }
 
+/// A task owned by pointer, which leaves its tree when it is dropped.
+struct Task {
+    key: u32,
+    link: Link,
+    /// The tree the task may be on, reached by pointer.
+    tree: *mut WavlTree<'static, TaskLink>,
+}
+
+wavl::adapter!(TaskLink = Task { link, key key: u32 });
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        if self.link.is_linked() {
+            let task = NonNull::from(&mut *self);
+            // SAFETY: the tree outlives every task and holds this one, and
+            // `task` comes from the `Box` rebuilt from the pointer the task
+            // was inserted with.
+            unsafe { (*self.tree).remove_node_ptr(task) };
+        }
+    }
+}
+
+/// A node can take itself off its tree while it is borrowed as `&mut`, as
+/// its `Drop` borrows it: `remove_node_ptr` reaches its link only through
+/// the pointer given, never through one that another node holds.  Here
+/// each task of trees of every size up to eight is freed through the `Box`
+/// rebuilt from its insertion pointer while it is linked, and the others
+/// stay in order: leaves, unary nodes, and nodes whose successor is their
+/// right child or lies deeper, the root among them.
+#[test]
+fn a_node_borrowed_by_its_drop_leaves_its_tree() {
+    for (len, at) in (1..=8).flat_map(|len| (0..len).map(move |at| (len, at))) {
+        let mut head = WavlTree::<'static, TaskLink>::new();
+        let tree = ptr::from_mut(&mut head);
+        let tasks: Vec<NonNull<Task>> = (0..len)
+            .map(|key| {
+                let link = Link::new();
+                NonNull::from(Box::leak(Box::new(Task { key, link, tree })))
+            })
+            .collect();
+        // SAFETY: each task is live, on no tree when inserted, and reached
+        // only through its insertion pointer until the `Box` rebuilt from
+        // it frees it; the tree is reached only through `tree`.
+        unsafe {
+            for &task in &tasks {
+                assert!((*tree).insert_ptr(task).is_ok());
+            }
+            let gone = tasks[usize::try_from(at).expect("a small index")];
+            drop(Box::from_raw(gone.as_ptr()));
+            let left: Vec<u32> = (*tree).iter().map(|task| task.key).collect();
+            assert!(left.iter().copied().eq((0..len).filter(|&key| key != at)));
+            while let Some(task) = (*tree).pop_first_ptr() {
+                drop(Box::from_raw(task.as_ptr()));
+            }
+        }
+    }
+}
+
 #[test]
 fn links_and_trees_show_and_default() {
     let link = Link::default();
@@ -524,4 +585,140 @@ fn trees_move_between_threads() {
             .expect("the thread")
     });
     assert_eq!(total, 45);
+}
+
+thread_local! {
+    /// The comparisons an order has made.
+    static COMPARISONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A key that counts its comparisons, to find a node's depth by looking it
+/// up.
+#[derive(Debug)]
+struct Counted(u32);
+
+impl PartialEq for Counted {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Counted {}
+
+impl PartialOrd for Counted {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Counted {
+    fn cmp(&self, other: &Self) -> Ordering {
+        COMPARISONS.set(COMPARISONS.get() + 1);
+        self.0.cmp(&other.0)
+    }
+}
+
+/// A node ordered by a [`Counted`] key.
+struct Measured {
+    key: Counted,
+    link: Link,
+}
+
+impl Measured {
+    const fn new(key: u32) -> Self {
+        Self {
+            key: Counted(key),
+            link: Link::new(),
+        }
+    }
+}
+
+wavl::adapter!(MeasuredLink = Measured { link, key key: Counted });
+
+/// The README promises "a height of at most `min(logφ m, 2 lg n)` for a
+/// tree of n nodes, after m insertions since it was empty": Theorems 3.1
+/// and 4.3 of the paper together.  Every workload starts from an empty
+/// tree, counts each insertion in `m`, and leaves `n` nodes: the height
+/// must stay under both bounds, the AVL one of `logφ m` and the red-black
+/// one of `2 lg n`.  Only safe code runs.
+#[test]
+fn height_stays_below_the_readmes_bound() {
+    // Returns the height of `tree`, a leaf's being 0: a lookup compares
+    // the key with each node down to the one it finds.
+    fn height(tree: &WavlTree<'_, MeasuredLink>) -> u32 {
+        let depth = |node: &Measured| {
+            COMPARISONS.set(0);
+            assert!(tree.contains_key(&node.key));
+            COMPARISONS.get()
+        };
+        tree.iter().map(depth).max().map_or(0, |nodes| nodes - 1)
+    }
+
+    // Inserts `insertions`, removes `removals`, and checks the height of
+    // what stays against `min(logφ m, 2 lg n)`.
+    fn workload(insertions: &[u32], removals: &[u32]) {
+        let mut nodes: Vec<Measured> =
+            insertions.iter().copied().map(Measured::new).collect();
+        let mut free: Vec<&mut Measured> = nodes.iter_mut().collect();
+        let mut tree = WavlTree::<MeasuredLink>::new();
+        let mut m = 0;
+        for &key in insertions {
+            let at = free
+                .iter()
+                .position(|node| node.key.0 == key)
+                .expect("a node on no tree");
+            let node = free.remove(at);
+            assert!(tree.insert(node).is_ok());
+            m += 1;
+        }
+        for &key in removals {
+            let node = tree.remove(&Counted(key)).expect("a node in the tree");
+            assert!(!node.link.is_linked());
+            free.push(node);
+        }
+        let n = u32::try_from(tree.len()).expect("a small tree");
+        if n == 0 {
+            return;
+        }
+        let phi = f64::midpoint(1.0, 5.0_f64.sqrt());
+        let bound = f64::from(m).log(phi).min(2.0 * f64::from(n).log2());
+        let high = height(&tree);
+        assert!(
+            f64::from(high) <= bound + 1e-9,
+            "height {high} of {n} nodes after {m} insertions, bound {bound}",
+        );
+    }
+
+    // Shuffles `keys` by a fixed sequence of swaps: the workloads also
+    // need an order that is neither sorted nor its reverse.
+    fn shuffled(keys: &[u32]) -> Vec<u32> {
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut keys = keys.to_vec();
+        for at in (1..keys.len()).rev() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            keys.swap(at, usize::try_from(state >> 33).unwrap() % (at + 1));
+        }
+        keys
+    }
+
+    // 63 under Miri and 511 outside it: enough nodes for a height.
+    let count = if cfg!(miri) { 63 } else { 511 };
+    let half = count / 2 + 1;
+    workload(&(0..count).collect::<Vec<u32>>(), &[]);
+    workload(&(0..count).rev().collect::<Vec<u32>>(), &[]);
+    workload(&shuffled(&(0..count).collect::<Vec<u32>>()), &[]);
+    workload(
+        &(0..count).collect::<Vec<u32>>(),
+        &(0..count).filter(|key| key % 2 == 0).collect::<Vec<u32>>(),
+    );
+    workload(
+        &(0..count)
+            .chain((count..count * 2).rev())
+            .collect::<Vec<u32>>(),
+        &(0..half).collect::<Vec<u32>>(),
+    );
+    workload(&[0], &[]);
+    workload(&[0, 1, 2], &[1]);
 }

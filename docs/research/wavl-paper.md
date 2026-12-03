@@ -65,7 +65,8 @@ All are pinned to a commit; line numbers below refer to that commit.
   the same git blob hashes as that commit, so the links below go to GitHub ([crate page][wt-crate]).
 - MaskRay's repository README describes the paper's results but does not cite it; it links a blog write-up, which I
   did not read ([README][mr-readme]). I include it because it is the only implementation found that stores the rank
-  parity in the low bit of the parent pointer, as this crate's README plans.
+  parity in the low bit of the parent pointer, as this crate's README planned before decision 8 kept the parity in
+  a field of its own.
 - Many student WAVL implementations exist on GitHub (mostly Java coursework). I did not review them.
 
 ## 2. Definitions and the rank rule
@@ -649,17 +650,19 @@ Each item is forced by the paper as cited; items marked "inferred" follow from i
 9. **Rotations** are the single rotation of Fig. 1 (§2, p. 0:4); a double rotation is two of them at the same node
    (§4).
 
-README check (the README is not modified here). Its claims match the paper: at most two rotations per insertion or
-removal (§4, p. 0:9); O(1) amortized rank changes (§4, p. 0:9); AVL height while there are no removals (§4, p. 0:10);
-never more than 2 lg n (Theorem 3.1); one bit, the rank parity (§3, p. 0:6). Storing that bit in the low bit of the
-parent pointer is the crate's own choice; the paper does not mention it. The README also says the tree is "after
-FreeBSD's `sys/tree.h`": FreeBSD's default Rotate step does not follow the paper (item 3).
+README check as of 2026-11-28, before later rewording (the README is not modified here). Its claims then matched
+the paper: at most two rotations per insertion or removal (§4, p. 0:9); O(1) amortized rank changes (§4, p. 0:9);
+AVL height while there are no removals (§4, p. 0:10); never more than 2 lg n (Theorem 3.1); one bit, the rank
+parity (§3, p. 0:6). Storing that bit in the low bit of the parent pointer was then the crate's own choice (now
+decision 8 keeps it in a field of its own); the paper does not mention placement. The README of that check also
+said the tree is "after FreeBSD's `sys/tree.h`": FreeBSD's default Rotate step does not follow the paper (item 3).
 
 ## 11. What the paper leaves open, and what implementations chose
 
 - **Where the balance bit lives.** Paper: one bit per node, rank difference or rank parity (§3, p. 0:6), nothing
   about placement. FreeBSD: two child rank-difference bits in the low bits of the node's parent pointer. MaskRay: rank
-  parity in bit 0 of the parent pointer (the README's plan). Fuchsia, `wavltree`, pvachon: a separate `bool`.
+  parity in bit 0 of the parent pointer (once this crate's plan, before decision 8). Fuchsia, `wavltree`,
+  pvachon: a separate `bool`.
   `cordyceps_wavl`: a full `i8` rank.
 - **Successor or predecessor.** Paper: either (§2, p. 0:3). All six: successor.
 - **How keys are ordered in the API.** Paper: keys from "a totally ordered universe" (§2, p. 0:3). FreeBSD: a

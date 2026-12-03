@@ -119,3 +119,43 @@ fn an_unaligned_payload_fails_its_check() {
 fn a_key_reached_through_a_deref_fails_its_check() {
     assert_eq!(key_offset::<Node, u64>(8, 0), 8);
 }
+
+#[test]
+#[should_panic(
+    expected = "wavl::adapter!: the path reaches the link through a deref"
+)]
+fn a_link_reached_through_a_deref_fails_its_check() {
+    assert_eq!(link_offset::<Node>(8, 0), 8);
+}
+
+#[test]
+#[should_panic(
+    expected = "wavl::adapter!: the path reaches the link through a deref"
+)]
+fn a_link_at_a_negative_place_fails_its_check() {
+    assert_eq!(link_offset::<Node>(usize::MAX, -1), usize::MAX);
+}
+
+#[test]
+#[should_panic(
+    expected = "wavl::adapter!: the path reaches the payload through a deref"
+)]
+fn a_payload_reached_through_a_deref_fails_its_check() {
+    assert_eq!(payload_offset::<Node, u32>(16, 0), 16);
+}
+
+#[test]
+#[should_panic(
+    expected = "wavl::adapter!: the path reaches the payload through a deref"
+)]
+fn a_payload_at_a_negative_place_fails_its_check() {
+    assert_eq!(payload_offset::<Node, u32>(usize::MAX, -1), usize::MAX);
+}
+
+#[test]
+#[should_panic(
+    expected = "wavl::adapter!: the path reaches the key through a deref"
+)]
+fn a_key_at_a_negative_place_fails_its_check() {
+    assert_eq!(key_offset::<Node, u64>(usize::MAX, -1), usize::MAX);
+}
